@@ -1,49 +1,38 @@
-
 name: Build Mochi MAX98357A
-on:
-  workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/build-mochi.yml'
-
-permissions:
-  contents: read
+on: [push, workflow_dispatch]
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Get original I2S source
-        uses: actions/checkout@v4
-        with:
-          repository: Samer-Gassouma/mochi_project
-          ref: efffade378ad43fde8a0f316f6f62da405589d4d
-          persist-credentials: false
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install build tools
-        run: python -m pip install platformio 'esptool==4.9.0'
-
-      - name: Compile original firmware
-        run: python -m platformio run -e esp32-c3-devkitm-1
-
-      - name: Merge flash image
-        shell: bash
+      - name: Download source
         run: |
-          set -euo pipefail
-          b=.pio/build/esp32-c3-devkitm-1
-          boot="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
-          mkdir -p output
-          python -m esptool --chip esp32c3 merge_bin --flash_mode keep --flash_freq keep --flash_size 4MB -o output/Mochi-MAX98357A-full.bin 0x0 "$b/bootloader.bin" 0x8000 "$b/partitions.bin" 0xe000 "$boot" 0x10000 "$b/firmware.bin"
-          python -m esptool --chip esp32c3 image_info "$b/firmware.bin"
-          sha256sum output/*.bin > output/SHA256SUMS.txt
+          git clone --no-recurse-submodules https://github.com/Samer-Gassouma/mochi_project.git mochi
+          cd mochi
+          git checkout efffade378ad43fde8a0f316f6f62da405589d4d
+          SHA=$(git ls-tree HEAD RoboEyes | awk '{print $3}')
+          rm -rf RoboEyes
+          git clone https://github.com/FluxGarage/RoboEyes.git RoboEyes
+          git -C RoboEyes checkout "$SHA"
 
-      - name: Publish binary
-        uses: actions/upload-artifact@v4
+      - name: Build firmware
+        working-directory: mochi
+        run: |
+          pip install platformio esptool==4.9.0
+          sed -i 's/^platform = espressif32$/platform = espressif32@6.12.0/' platformio.ini
+          python -m platformio run
+
+      - name: Create BIN
+        working-directory: mochi
+        run: |
+          B=.pio/build/esp32-c3-devkitm-1
+          python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o Mochi-full.bin \
+          0x0 "$B/bootloader.bin" \
+          0x8000 "$B/partitions.bin" \
+          0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
+          0x10000 "$B/firmware.bin"
+
+      - uses: actions/upload-artifact@v4
         with:
           name: Mochi-MAX98357A
-          path: output/
-          if-no-files-found: error
+          path: mochi/Mochi-full.bin
