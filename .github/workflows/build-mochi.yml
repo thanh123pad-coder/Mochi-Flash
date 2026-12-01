@@ -252,8 +252,9 @@ jobs:
         framework = arduino
         monitor_speed = 115200
         lib_deps = olikraus/U8g2@^2.36.0
-       build_flags = -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1
+        build_flags = -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1
         INI
+        
     - name: Build and check size
       working-directory: meteor
       run: python -m platformio run -e esp32-c3-devkitm-1
