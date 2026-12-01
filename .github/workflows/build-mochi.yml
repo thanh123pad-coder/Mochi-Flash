@@ -1,121 +1,277 @@
-
-name: Build Snoopy MAX98357A
-
-on: [push, workflow_dispatch]
-
+name: Build Snoopy Meteor Plus
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Download original source
-        run: |
-          git clone --no-recurse-submodules https://github.com/Samer-Gassouma/mochi_project.git mochi
-          cd mochi
-          git checkout efffade378ad43fde8a0f316f6f62da405589d4d
-          SHA=$(git ls-tree HEAD RoboEyes | awk '{print $3}')
-          rm -rf RoboEyes
-          git clone https://github.com/FluxGarage/RoboEyes.git RoboEyes
-          git -C RoboEyes checkout "$SHA"
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install build tools
-        run: |
-          python -m pip install platformio esptool==4.9.0
-
-      - name: Fix build dependencies
-        working-directory: mochi
-        run: |
-          sed -i 's/^platform = espressif32$/platform = espressif32@6.12.0/' platformio.ini
-          sed -i 's/^uint8_t BGCOLOR.*/extern uint8_t BGCOLOR;/' RoboEyes/src/FluxGarage_RoboEyes.h
-          sed -i 's/^uint8_t MAINCOLOR.*/extern uint8_t MAINCOLOR;/' RoboEyes/src/FluxGarage_RoboEyes.h
-          printf '#include <stdint.h>\nuint8_t BGCOLOR = 0;\nuint8_t MAINCOLOR = 1;\n' > src/roboeyes_colors.cpp
-
-
-      - name: Fix WiFi only
-        working-directory: mochi
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-
-          p = Path("src/main.cpp")
-          s = p.read_text()
-
-          a = s.index("void loadWiFiConfig() {")
-          b = s.index("void connectToWiFi() {", a)
-
-          s = s[:a] + r'''
-          void loadWiFiConfig() {
-              preferences.begin("mochi", false);
-              savedSSID = preferences.getString("ssid", "");
-              savedPassword = preferences.getString("pass", "");
-              preferences.end();
-              isConfigured = !savedSSID.isEmpty();
-          }
-
-          ''' + s[b:]
-
-          a = s.index("void startAccessPoint() {")
-          b = s.index("void initNTP() {", a)
-
-          s = s[:a] + r'''
-          void startAccessPoint() {
-              WiFi.persistent(false);
-              WiFi.setAutoReconnect(false);
-              WiFi.disconnect(false, false);
-              WiFi.mode(WIFI_OFF);
-              delay(500);
-
-              if (!WiFi.mode(WIFI_AP)) {
-                  log_e("SNOOPY: AP mode failed");
-                  return;
+    - name: Fetch original MIT project
+      run: |
+        git clone --depth 1 https://github.com/MLubocki/ESP32-Virtual-Pet-Tamagotchi-like.git meteor
+        git -C meteor rev-parse HEAD
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - name: Install build tools on GitHub only
+      run: python -m pip install platformio esptool==4.9.0
+    - name: Patch original hardware interfaces
+      working-directory: meteor
+      run: |
+        python - <<'PY'
+        from pathlib import Path
+        import re
+        p=Path('MeteorVirtualPetESP.ino')
+        s=p.read_text(encoding='utf-8')
+        def one(old,new):
+         global s
+         if s.count(old)!=1: raise SystemExit('Unexpected upstream anchor: '+old)
+         s=s.replace(old,new,1)
+        def body(sig,new):
+         global s
+         if s.count(sig)!=1: raise SystemExit('Unexpected function: '+sig)
+         start=s.index(sig); i=s.index('{',start); depth=1; j=i+1
+         while depth and j<len(s):
+          if s[j]=='{': depth+=1
+          elif s[j]=='}': depth-=1
+          j+=1
+         if depth: raise SystemExit('Unclosed function: '+sig)
+         s=s[:start]+new+s[j:]
+        one('#include <Preferences.h>','#include <Preferences.h>\n#include <driver/i2s.h>\n#include <freertos/queue.h>\n#include <math.h>')
+        one('U8G2_SH1106_128X64_NONAME_F_HW_I2C display','U8G2_SSD1306_128X64_NONAME_F_HW_I2C display')
+        for name,num in [('BTN_LEFT_PIN',101),('BTN_SELECT_PIN',102),('BTN_RIGHT_PIN',103),('BUZZER_PIN',104),('TOUCH_PIN',2)]:
+         s,n=re.subn(r'(?m)^#define\s+'+name+r'\s+\d+[^\n]*',f'#define {name} {num}',s)
+         if n!=1: raise SystemExit('Pin anchor '+name)
+        # Virtual keys are never passed to pinMode/digitalRead; actual audio uses I2S.
+        body('void setupButtons() {',r'''// Snoopy hardware adaptation. The original gameplay and display code remain.
+        struct SnoopyNote { int hz; int ms; };
+        static QueueHandle_t noteQueue = nullptr;
+        static void snoopyAudioTask(void*) {
+          SnoopyNote n;
+          int16_t frames[256];
+          while (true) {
+            if (xQueueReceive(noteQueue, &n, portMAX_DELAY) != pdTRUE) continue;
+            if(!settings.soundEnabled) continue;
+            const int rate = 16000;
+            int samples = n.ms * 16;
+            double phase = 0;
+            for (int offset=0; offset<samples; offset+=128) {
+              int count=min(128,samples-offset);
+              for (int i=0;i<count;i++) {
+                int pos=offset+i;
+                float envelope=min(1.0f,min(pos/80.0f,(samples-pos)/80.0f));
+                int16_t sample=(int16_t)(1700.0f*envelope*(sin(phase)+0.18*sin(phase*2)));
+                frames[i*2]=sample; frames[i*2+1]=sample;
+                phase+=6.28318530718*n.hz/rate;
+                if(phase>=6.28318530718) phase-=6.28318530718;
               }
-
-              WiFi.setSleep(false);
-
-              bool ok = WiFi.softAP(
-                  "snoopy", "mochi123", 6, false, 4
-              );
-
-              if (ok) {
-                  log_w("SNOOPY: AP started successfully");
-                  log_w("IP: %s",
-                      WiFi.softAPIP().toString().c_str());
-              } else {
-                  log_e("SNOOPY: AP failed");
-              }
+              size_t written=0;
+              if(i2s_write(I2S_NUM_0,frames,count*2*sizeof(int16_t),&written,pdMS_TO_TICKS(100))!=ESP_OK) break;
+            }
+            i2s_zero_dma_buffer(I2S_NUM_0);
           }
+        }
+        static void snoopyAudioInit() {
+          pinMode(7,OUTPUT); digitalWrite(7,LOW);
+          i2s_config_t c={};
+          c.mode=(i2s_mode_t)(I2S_MODE_MASTER|I2S_MODE_TX);
+          c.sample_rate=16000; c.bits_per_sample=I2S_BITS_PER_SAMPLE_16BIT;
+          c.channel_format=I2S_CHANNEL_FMT_RIGHT_LEFT;
+          c.communication_format=I2S_COMM_FORMAT_STAND_I2S;
+          c.intr_alloc_flags=0; c.dma_buf_count=4; c.dma_buf_len=128;
+          c.use_apll=false; c.tx_desc_auto_clear=true;
+          i2s_pin_config_t pins={};
+          pins.mck_io_num=I2S_PIN_NO_CHANGE; pins.bck_io_num=4;
+          pins.ws_io_num=5; pins.data_out_num=6; pins.data_in_num=I2S_PIN_NO_CHANGE;
+          if(i2s_driver_install(I2S_NUM_0,&c,0,nullptr)!=ESP_OK) return;
+          if(i2s_set_pin(I2S_NUM_0,&pins)!=ESP_OK) {i2s_driver_uninstall(I2S_NUM_0);return;}
+          noteQueue=xQueueCreate(16,sizeof(SnoopyNote));
+          if(!noteQueue) return;
+          if(xTaskCreate(snoopyAudioTask,"snoopyAudio",4096,nullptr,2,nullptr)!=pdPASS) {vQueueDelete(noteQueue);noteQueue=nullptr;return;}
+          i2s_zero_dma_buffer(I2S_NUM_0); digitalWrite(7,HIGH);
+        }
+        void setupButtons() {
+          pinMode(TOUCH_PIN,INPUT);
+          snoopyAudioInit();
+        }''')
+        body('bool isButtonPressed(uint8_t pin) {',r'''// Virtual input: context-aware and debounced.
+        static uint8_t snoopyKey=0, snoopyTaps=0;
+        static bool snoopyRaw=false, snoopyStable=false, snoopySuppress=false;
+        static bool snoopyPet=false, snoopyDirection=false, snoopyJump=false;
+        static bool snoopyFace=true, snoopyClock=false;
+        static uint8_t snoopyMood=0;
+        static unsigned long snoopyMoodUntil=0;
+        static unsigned long snoopyChanged=0,snoopyStarted=0,snoopyReleased=0;
+        static int snoopyContext=-1;
+        static bool snoopyInGame() {
+          return currentMenu==MENU_PLAYING || currentMenu==MENU_JUMPING ||
+            currentMenu==MENU_MEMORY || currentMenu==MENU_CATCHING ||
+            currentMenu==MENU_QUIZ || currentMenu==MENU_CASTLE || currentMenu==MENU_SNAKE;
+        }
+        static void snoopyPoll() {
+          unsigned long now=millis();
+          snoopyKey=0; snoopyPet=false;
+          bool raw=digitalRead(TOUCH_PIN)==HIGH;
+          if(snoopyContext!=(int)currentMenu){
+            snoopyContext=(int)currentMenu; snoopyTaps=0; snoopyJump=false;
+            snoopyDirection=false; snoopySuppress=raw || snoopyStable;
+          }
+          if(raw!=snoopyRaw){snoopyRaw=raw;snoopyChanged=now;}
+          if(raw!=snoopyStable && now-snoopyChanged>=25){
+            snoopyStable=raw;
+            if(raw){
+              snoopyStarted=now;
+              if(!snoopySuppress){
+                if(currentMenu==MENU_PLAYING || currentMenu==MENU_CATCHING) snoopyDirection=!snoopyDirection;
+                if(currentMenu==MENU_JUMPING) snoopyJump=true;
+              }
+            } else if(snoopySuppress){snoopySuppress=false;}
+            else {
+              unsigned long held=now-snoopyStarted;
+              if(held>=1500 && snoopyInGame()){
+                currentMenu=MENU_GAME_SELECT; snoopyTaps=0; snoopyJump=false;
+              }else if(held>=550){snoopyTaps=0; snoopyKey=BTN_SELECT_PIN;}
+              else if(currentMenu!=MENU_PLAYING && currentMenu!=MENU_CATCHING && currentMenu!=MENU_JUMPING){
+                snoopyTaps++; snoopyReleased=now;
+              }
+            }
+          }
+          if(!snoopyStable && !snoopySuppress && snoopyTaps && now-snoopyReleased>=210){
+            if(snoopyTaps==1)snoopyKey=BTN_RIGHT_PIN;
+            else if(snoopyTaps==2)snoopyKey=BTN_LEFT_PIN;
+            else if(currentMenu==MENU_MAIN)snoopyPet=true;
+            snoopyTaps=0;
+          }
+        }
+        bool isButtonPressed(uint8_t pin) {
+          if(snoopyKey!=pin)return false;
+          snoopyKey=0;return true;
+        }''')
+        body('bool isButtonDown(uint8_t pin) {',r'''bool isButtonDown(uint8_t pin) {
+          if(currentMenu==MENU_JUMPING){
+            if(pin!=BTN_SELECT_PIN || !snoopyJump)return false;
+            snoopyJump=false; return true;
+          }
+          if(currentMenu==MENU_PLAYING || currentMenu==MENU_CATCHING){
+            return pin==(snoopyDirection?BTN_RIGHT_PIN:BTN_LEFT_PIN);
+          }
+          return false;
+        }''')
+        body('bool isTouched() {','bool isTouched() { bool v=snoopyPet; snoopyPet=false; return v; }')
+        body('void beep(int freq, int dur) {',r'''void beep(int freq,int dur) {
+          if(!settings.soundEnabled || !noteQueue || freq<=0 || dur<=0)return;
+          SnoopyNote n={constrain(freq,100,5000),constrain(dur,1,1000)};
+          xQueueSend(noteQueue,&n,0);
+        }''')
+        one('void loop() {','void loop() {\n  snoopyPoll();')
+        # Account for long animation delays without dropping elapsed minutes.
+        one('lastClockUpdate = now;\n\n    clockMinute++;','lastClockUpdate += CLOCK_UPDATE_MS;\n\n    clockMinute++;')
+        s=s.replace('const char* title1 = "METEOR";','const char* title1 = "SNOOPY";')
+        s=s.replace('L/R:change SEL:next/save','Tap:+ Hold:OK').replace('L/R:change SEL:next','Tap:+ Hold:OK')
+        # Add original full-screen puppy frames, not replacement of original pet/game sprites.
+        import base64, zlib
+        raw=zlib.decompress(base64.b64decode('eNrtmkFu4zYUhknaiFWgA/kElY6QAxSWLlD0CL2GuxmpSIF6EWACn2RuEAdZZOkjTDBZzK71oCiiILJYUqSl995UciZOB7H9tPtgm4ksfv/joynEXl5FhFlrhLdajyCvtA4hl1onkCutMzwcGjC3LNFwaIDSMhjgo+Wblq8snwHOtK7OmgHzPKt0KQFHZVLIAeXYcyosC9VyUmWlUEXDdnxx0r5e3w/kpDQsGl5HxT3kv6NiCZm+340H+K8/Mf/yD+A815ePWo4A2+9zw8rzgHxf3XxncHnTcvVJ6z/AA6pGUvwOuDTf9ffggZbXWREBLq50Gb0Fz9c84OxHON3MH/wBzx89wPPnq7jE80kUnxI0gVcD8RZ/WpMZemTXnvuuK72GvutSP0DfkyJbQd8xG78NQ9+zUiP/7fjipNjie/w6fBfE9yH7jn2nF/t/aHlwqTMN8yDRWQXzIKyiEuaB49Zfy9D/SCcVrP92/L2p/wHXf67/R74+sCyJH7A/WGfr1n+7PiD9wOfoM/T/3d27O5gPH+4/3H+ZB+J15MF4y/rg6POA/X+a7ynxPSW+p8T3YoB996/Lje8Ne98bRr7fhsR3SXyXxHf5VN8F8V0Q3wXxXRDfxev0vbMfUMTvTna+X0fEd0V8V8R3xfX/qOo79T0V/b77POj0PSW+p+w7+879/77lgSR5IPvzwPjemweG+/Pg2ev9Q8sDRfJA9edB6/t/50HLHXnA/T/ngfMZ5YHszwPj+07rg7b/T1+4/9+3PFAkD1R/HtxEu60PuP9n379qv++9xP2A93s5wL4vB973Vf3+hQ6977fCM/LdMPLdMPZdD66Sh+Th7Lc3ns/yaBWt5JW/pzJ3fN1y7fuZv4VT+/uf/b1/1LCudCWU6vZxL/oB3u/j+v8N9veN32h/v/H9/cZv77vzv/W9Ye97kwfe99vG73q+5j9h36nflBu/N/V9RHwHfte+C/b9IH3n/n+nPDA+ozwwDPPA+IrywDLMA8t9eWB8dnmQrzfs8mDhH3Hp1/sL/z+Vfj7nP3ufhcuDjRCn3n/Zrodr7lnvuzwQnAdc/4/vWg6+ZJAH1l+YB5ZhHljuywPjs8uD/E3D9XxfXG78dvN14R9p6fv/3PPppv+/l579+uAj6f+b/QGfBwL7T5nz4EjzgP1/mX7gnPQDc/J74BwMZwe8aCakq/8zMJwdICD7fYLs98069/ued/4f7PfV5/9bduf/QR7U5/+/oe/mBrrfb3w2jPymbD7PvnP9P1TfX+b8P6z3uiD1fs2+c/9/3HlwTvJgTvJgTvLgguTBjORBQPJAkDyYbckD0ZkHzzv/3/rmzv+D9UB9/r9ld/6f84Dr/yFf5yQP5iQP5iQPLkgezEgeBCQPBMmD2ZY8EM/OA+4HOA+4//+/+wFBfBdbfJ8Q3+MQ+T4dB8j3NBgi3+NAofk6HkrE36kQ7Xf9OunY/6Js6vvj5SOq/+T8T70feEL2A3m/j+s/+w/8nxD/Y+z/dBwi/9MgQP7Hje/O//FQIf8DhX2fTkLEPef92H/2n/3f1f8J8T/G/k/H2P80CJH/ceO7m5/j4RD5HzQHcpz/04kk6/2wcz+Q/Wf/2f8d/Z8Q/2PsP/C79j8NsP9x63vt/3gYIP8DNUT+TyeK9PuS9PvhU/t99p/9fx3+/wsjRX3U'))
+        assert len(raw)==20*1024
+        header=['#pragma once','#include <Arduino.h>','static const uint8_t snoopyFrames[20][1024] PROGMEM = {']
+        for i in range(20):
+         header.append('{'+','.join(str(x) for x in raw[i*1024:(i+1)*1024])+'},')
+        header.append('};')
+        Path('snoopy_frames.h').write_text('\n'.join(header)+'\n')
+        one('#include <Arduino.h>','#include <Arduino.h>\n#include "snoopy_frames.h"')
+        # Separate visual companion and large clock, using the upstream clock/pet state.
+        one('void drawMainScreen() {',r'''static void snoopyDrawCompanion() {
+          display.clearBuffer();
+          char t[8]; snprintf(t,sizeof(t),"%02u:%02u",(unsigned)clockHour,(unsigned)clockMinute);
+          if(snoopyClock){
+            display.setFont(u8g2_font_6x10_tf); display.drawStr(2,9,"SNOOPY / CLOCK");
+            display.drawHLine(0,12,128); display.setFont(u8g2_font_10x20_tf);
+            display.drawStr((128-display.getStrWidth(t))/2,38,t);
+            display.setFont(u8g2_font_6x10_tf); display.drawStr(4,61,"2x:face  Hold:pet");
+          }else{
+            unsigned long now=millis();
+            uint8_t mood=pet.isSleeping?4:((int32_t)(snoopyMoodUntil-now)>0?snoopyMood:0);
+            uint8_t phase=(now/230)%4;
+            display.drawXBMP(0,0,128,64,snoopyFrames[mood*4+phase]);
+            display.setFont(u8g2_font_6x10_tf); display.drawStr(2,9,t); display.drawStr(90,9,"SNOOPY");
+          }
+          display.sendBuffer();
+        }
+        static void snoopyCompanionInput() {
+          if(snoopyKey==BTN_SELECT_PIN){snoopyFace=false;snoopyClock=false;snoopyKey=0;beepConfirm();return;}
+          if(snoopyKey==BTN_LEFT_PIN){snoopyClock=!snoopyClock;snoopyKey=0;beepConfirm();return;}
+          if(snoopyKey==BTN_RIGHT_PIN || snoopyPet){
+            if(snoopyClock){snoopyClock=false;}
+            else{
+              snoopyMood=snoopyPet?2:(snoopyMood%3)+1;
+              snoopyMoodUntil=millis()+1800;
+              handleTouch();
+              beep(784,100);beep(1047,150);
+            }
+            snoopyKey=0;snoopyPet=false;
+          }
+        }
+        void drawMainScreen() {''')
+        one('  handleInput();','''  if(currentMenu==MENU_MAIN && snoopyFace){snoopyCompanionInput();}
+          else if(currentMenu==MENU_MAIN && snoopyPet){snoopyFace=true;snoopyPet=false;}
+          else handleInput();''')
+        one('case MENU_MAIN:          drawMainScreen();    break;','case MENU_MAIN: if(snoopyFace) snoopyDrawCompanion(); else drawMainScreen(); break;')
+        # Slow Snake slightly to allow double tap; no change to its underlying rules.
+        one('#define SNAKE_SPEED 300','#define SNAKE_SPEED 420')
+        one('#define MEMORY_INPUT_TIMEOUT 3000','#define MEMORY_INPUT_TIMEOUT 4500')
+        # Stop carrying jump request while in air; keep immediate edge for grounded jump.
+        one('if(currentMenu==MENU_JUMPING) snoopyJump=true;','if(currentMenu==MENU_JUMPING && !jumpIsJumping) snoopyJump=true;')
+        # Move movement games to a predictable initial direction, reverse on touch.
+        # Update time after delayed frames with a single save; preserve original manually editable clock.
+        # Existing clock patch above uses += instead of dropping minutes; loop catches up on subsequent frames.
+        # Mute amp only on init failure; change cosmetic notification melodies without blocking gameplay.
+        body('void beepConfirm() {','void beepConfirm() { beep(784,85); beep(1047,130); }')
+        body('void beepSelect() {','void beepSelect() { beep(660,40); }')
+        body('void beepJump() {','void beepJump() { beep(523,45); beep(784,65); }')
+        body('void beepGameWin() {','void beepGameWin() { beep(523,110); beep(659,110); beep(784,110); beep(1047,200); }')
+        # Avoid using old settings of unrelated firmware.
+        for old,new in [('"pet"','"snpet"'),('"settings"','"snsettings"'),('"upgrades"','"snupgrades"'),('"backgrounds"','"snbgs"')]:
+         s=re.sub(r'(?m)(^#define PREF_\w+\s+)'+re.escape(old),lambda m:m.group(1)+new,s)
+        s=s.replace('L=Yes  R=No  SEL=No','2x:Yes  Tap:No')
+        s=s.replace('L/R:change SEL:next/save','Tap:+ 2x:- Hold:OK')
+        s=s.replace('L/R:change SEL:next','Tap:+ 2x:- Hold:OK')
+        # Explicit check that old hardware access is not left behind.
+        if re.search(r'\b(?:digitalRead|digitalWrite|pinMode|tone|noTone)\s*\(\s*(?:BTN_(?:LEFT|RIGHT|SELECT)_PIN|BUZZER_PIN)\b',s):
+         raise SystemExit('Unpatched legacy pin access; review upstream before building')
 
-          ''' + s[b:]
+        p.write_text(s,encoding='utf-8')
+        print('Patched original Meteor source; original game and pet systems retained.')
+        PY
+        mkdir -p src
+        mv MeteorVirtualPetESP.ino snoopy_frames.h src/
+        cat > platformio.ini <<'INI'
+        [env:esp32-c3-devkitm-1]
+        platform = espressif32@6.12.0
+        board = esp32-c3-devkitm-1
+        framework = arduino
+        monitor_speed = 115200
+        lib_deps = olikraus/U8g2@^2.36.0
+        build_flags = -DARDUINO_USB_CDC_ON_BOOT=1
+        INI
+    - name: Build and check size
+      working-directory: meteor
+      run: python -m platformio run -e esp32-c3-devkitm-1
+    - name: Merge and package
+      working-directory: meteor
+      run: |
+        set -euo pipefail
+        B=.pio/build/esp32-c3-devkitm-1
+        mkdir -p output
+        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-Meteor-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        cp LICENSE output/
+        git rev-parse HEAD > output/UPSTREAM-COMMIT.txt
+        sha256sum output/*.bin > output/SHA256SUMS.txt
 
-          p.write_text(s)
-          print("SNOOPY WiFi patch applied")
-          PY
-
-
-      - name: Compile firmware
-        working-directory: mochi
-        run: |
-          python -m platformio run -e esp32-c3-devkitm-1
-
-      - name: Create flash BIN
-        working-directory: mochi
-        run: |
-          B=.pio/build/esp32-c3-devkitm-1
-          python -m esptool --chip esp32c3 merge_bin \
-            --flash_size 4MB \
-            -o Snoopy-full.bin \
-            0x0 "$B/bootloader.bin" \
-            0x8000 "$B/partitions.bin" \
-            0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
-            0x10000 "$B/firmware.bin"
-
-      - name: Upload firmware
-        uses: actions/upload-artifact@v4
-        with:
-          name: Snoopy-MAX98357A
-          path: mochi/Snoopy-full.bin
-          if-no-files-found: error
+        cp src/MeteorVirtualPetESP.ino src/snoopy_frames.h platformio.ini output/
+        python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: Snoopy-Meteor-Plus
+        path: meteor/output/
+        if-no-files-found: error
+'on':
+- workflow_dispatch
+- push
