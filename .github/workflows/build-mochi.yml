@@ -34,6 +34,7 @@ jobs:
           sed -i 's/^uint8_t MAINCOLOR.*/extern uint8_t MAINCOLOR;/' RoboEyes/src/FluxGarage_RoboEyes.h
           printf '#include <stdint.h>\nuint8_t BGCOLOR = 0;\nuint8_t MAINCOLOR = 1;\n' > src/roboeyes_colors.cpp
 
+
       - name: Fix WiFi only
         working-directory: mochi
         run: |
@@ -43,76 +44,57 @@ jobs:
           p = Path("src/main.cpp")
           s = p.read_text()
 
-          s = s.replace(
-              "void setup() {",
-              """static bool snoopyAPReady = false;
-          static unsigned long snoopyLastTry = 0;
+          a = s.index("void loadWiFiConfig() {")
+          b = s.index("void connectToWiFi() {", a)
 
-          void setup() {""",
-              1
-          )
+          s = s[:a] + r'''
+          void loadWiFiConfig() {
+              preferences.begin("mochi", false);
+              savedSSID = preferences.getString("ssid", "");
+              savedPassword = preferences.getString("pass", "");
+              preferences.end();
+              isConfigured = !savedSSID.isEmpty();
+          }
+
+          ''' + s[b:]
 
           a = s.index("void startAccessPoint() {")
           b = s.index("void initNTP() {", a)
 
           s = s[:a] + r'''
           void startAccessPoint() {
-              snoopyLastTry = millis();
-              snoopyAPReady = false;
-
               WiFi.persistent(false);
               WiFi.setAutoReconnect(false);
+              WiFi.disconnect(false, false);
               WiFi.mode(WIFI_OFF);
-              delay(200);
+              delay(500);
 
               if (!WiFi.mode(WIFI_AP)) {
-                  Serial.println("WiFi mode failed");
+                  log_e("SNOOPY: AP mode failed");
                   return;
               }
 
               WiFi.setSleep(false);
 
-              IPAddress ip(192,168,4,1);
-              IPAddress subnet(255,255,255,0);
-
-              bool configOK = WiFi.softAPConfig(ip, ip, subnet);
-
-              bool apOK = WiFi.softAP(
-                  "snoopy",
-                  "mochi123",
-                  6,
-                  false,
-                  4
+              bool ok = WiFi.softAP(
+                  "snoopy", "mochi123", 6, false, 4
               );
 
-              snoopyAPReady = configOK && apOK;
-
-              if (snoopyAPReady) {
-                  Serial.println("Snoopy WiFi ready");
-                  Serial.println(WiFi.softAPIP());
+              if (ok) {
+                  log_w("SNOOPY: AP started successfully");
+                  log_w("IP: %s",
+                      WiFi.softAPIP().toString().c_str());
               } else {
-                  Serial.println("WiFi failed - retry enabled");
+                  log_e("SNOOPY: AP failed");
               }
           }
 
           ''' + s[b:]
 
-          s = s.replace(
-              "void loop() {",
-              r'''void loop() {
-              if (!wifiConnected &&
-                  (!snoopyAPReady ||
-                   WiFi.getMode() != WIFI_AP) &&
-                  millis() - snoopyLastTry >= 10000UL) {
-                  startAccessPoint();
-              }
-          ''',
-              1
-          )
-
           p.write_text(s)
-          print("Snoopy WiFi patch completed")
+          print("SNOOPY WiFi patch applied")
           PY
+
 
       - name: Compile firmware
         working-directory: mochi
