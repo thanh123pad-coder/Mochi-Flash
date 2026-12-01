@@ -1,4 +1,4 @@
-name: Build Snoopy Meteor Plus
+name: Build Snoopy Meteor Plus R2
 permissions:
   contents: read
 jobs:
@@ -164,7 +164,10 @@ jobs:
         }''')
         one('void loop() {','void loop() {\n  snoopyPoll();')
         # Account for long animation delays without dropping elapsed minutes.
-        one('lastClockUpdate = now;\n\n    clockMinute++;','lastClockUpdate += CLOCK_UPDATE_MS;\n\n    clockMinute++;')
+        clock_pattern=r'(?m)^(?P<indent>[ \t]*)lastClockUpdate\s*=\s*now\s*;(?=\s*clockMinute\s*\+\+\s*;)'
+        s,n=re.subn(clock_pattern,r'\g<indent>lastClockUpdate += CLOCK_UPDATE_MS;',s)
+        if n!=1: raise SystemExit(f'Clock patch expected 1 match, found {n}')
+        print('Clock patch: OK (1 match)')
         s=s.replace('const char* title1 = "METEOR";','const char* title1 = "SNOOPY";')
         s=s.replace('L/R:change SEL:next/save','Tap:+ Hold:OK').replace('L/R:change SEL:next','Tap:+ Hold:OK')
         # Add original full-screen puppy frames, not replacement of original pet/game sprites.
