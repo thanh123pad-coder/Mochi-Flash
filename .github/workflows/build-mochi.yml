@@ -1,11 +1,14 @@
-name: Build Mochi MAX98357A
+
+name: Build Snoopy MAX98357A
+
 on: [push, workflow_dispatch]
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Download source
+      - name: Download original source
         run: |
           git clone --no-recurse-submodules https://github.com/Samer-Gassouma/mochi_project.git mochi
           cd mochi
@@ -15,27 +18,122 @@ jobs:
           git clone https://github.com/FluxGarage/RoboEyes.git RoboEyes
           git -C RoboEyes checkout "$SHA"
 
-      - name: Build firmware
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install build tools
+        run: |
+          python -m pip install platformio esptool==4.9.0
+
+      - name: Fix build dependencies
         working-directory: mochi
         run: |
-          pip install platformio esptool==4.9.0
           sed -i 's/^platform = espressif32$/platform = espressif32@6.12.0/' platformio.ini
-                  sed -i 's/^uint8_t BGCOLOR.*/extern uint8_t BGCOLOR;/' RoboEyes/src/FluxGarage_RoboEyes.h
+          sed -i 's/^uint8_t BGCOLOR.*/extern uint8_t BGCOLOR;/' RoboEyes/src/FluxGarage_RoboEyes.h
           sed -i 's/^uint8_t MAINCOLOR.*/extern uint8_t MAINCOLOR;/' RoboEyes/src/FluxGarage_RoboEyes.h
           printf '#include <stdint.h>\nuint8_t BGCOLOR = 0;\nuint8_t MAINCOLOR = 1;\n' > src/roboeyes_colors.cpp
-          python -m platformio run
 
-      - name: Create BIN
+      - name: Fix WiFi only
+        working-directory: mochi
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          p = Path("src/main.cpp")
+          s = p.read_text()
+
+          s = s.replace(
+              "void setup() {",
+              """static bool snoopyAPReady = false;
+          static unsigned long snoopyLastTry = 0;
+
+          void setup() {""",
+              1
+          )
+
+          a = s.index("void startAccessPoint() {")
+          b = s.index("void initNTP() {", a)
+
+          s = s[:a] + r'''
+          void startAccessPoint() {
+              snoopyLastTry = millis();
+              snoopyAPReady = false;
+
+              WiFi.persistent(false);
+              WiFi.setAutoReconnect(false);
+              WiFi.mode(WIFI_OFF);
+              delay(200);
+
+              if (!WiFi.mode(WIFI_AP)) {
+                  Serial.println("WiFi mode failed");
+                  return;
+              }
+
+              WiFi.setSleep(false);
+
+              IPAddress ip(192,168,4,1);
+              IPAddress subnet(255,255,255,0);
+
+              bool configOK = WiFi.softAPConfig(ip, ip, subnet);
+
+              bool apOK = WiFi.softAP(
+                  "snoopy",
+                  "mochi123",
+                  6,
+                  false,
+                  4
+              );
+
+              snoopyAPReady = configOK && apOK;
+
+              if (snoopyAPReady) {
+                  Serial.println("Snoopy WiFi ready");
+                  Serial.println(WiFi.softAPIP());
+              } else {
+                  Serial.println("WiFi failed - retry enabled");
+              }
+          }
+
+          ''' + s[b:]
+
+          s = s.replace(
+              "void loop() {",
+              r'''void loop() {
+              if (!wifiConnected &&
+                  (!snoopyAPReady ||
+                   WiFi.getMode() != WIFI_AP) &&
+                  millis() - snoopyLastTry >= 10000UL) {
+                  startAccessPoint();
+              }
+          ''',
+              1
+          )
+
+          p.write_text(s)
+          print("Snoopy WiFi patch completed")
+          PY
+
+      - name: Compile firmware
+        working-directory: mochi
+        run: |
+          python -m platformio run -e esp32-c3-devkitm-1
+
+      - name: Create flash BIN
         working-directory: mochi
         run: |
           B=.pio/build/esp32-c3-devkitm-1
-          python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o Mochi-full.bin \
-          0x0 "$B/bootloader.bin" \
-          0x8000 "$B/partitions.bin" \
-          0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
-          0x10000 "$B/firmware.bin"
+          python -m esptool --chip esp32c3 merge_bin \
+            --flash_size 4MB \
+            -o Snoopy-full.bin \
+            0x0 "$B/bootloader.bin" \
+            0x8000 "$B/partitions.bin" \
+            0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
+            0x10000 "$B/firmware.bin"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
         with:
-          name: Mochi-MAX98357A
-          path: mochi/Mochi-full.bin
+          name: Snoopy-MAX98357A
+          path: mochi/Snoopy-full.bin
+          if-no-files-found: error
