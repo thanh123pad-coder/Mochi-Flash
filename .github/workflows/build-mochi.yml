@@ -20,6 +20,9 @@ jobs:
         run: |
           pip install platformio esptool==4.9.0
           sed -i 's/^platform = espressif32$/platform = espressif32@6.12.0/' platformio.ini
+                  sed -i 's/^uint8_t BGCOLOR.*/extern uint8_t BGCOLOR;/' RoboEyes/src/FluxGarage_RoboEyes.h
+          sed -i 's/^uint8_t MAINCOLOR.*/extern uint8_t MAINCOLOR;/' RoboEyes/src/FluxGarage_RoboEyes.h
+          printf '#include <stdint.h>\nuint8_t BGCOLOR = 0;\nuint8_t MAINCOLOR = 1;\n' > src/roboeyes_colors.cpp
           python -m platformio run
 
       - name: Create BIN
