@@ -252,7 +252,7 @@ jobs:
         framework = arduino
         monitor_speed = 115200
         lib_deps = olikraus/U8g2@^2.36.0
-        build_flags = -DARDUINO_USB_CDC_ON_BOOT=1
+        build_flags = -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1
         INI
     - name: Apply R3 beta upgrades
       working-directory: meteor
@@ -299,7 +299,8 @@ jobs:
         }''')
         swap('void petReset() {','void petReset() {\n  r3XP=0;')
         swap('preferences.putBytes("data", &pet, sizeof(pet));','preferences.putBytes("data", &pet, sizeof(pet));\n  preferences.putUInt("r3xp",r3XP);')
-        swap('preferences.getBytes("data", &loaded, sizeof(loaded));\n  preferences.end();\n\n  // Check only magic number', 'preferences.getBytes("data", &loaded, sizeof(loaded));\n  r3XP=min(4900UL,(unsigned long)preferences.getUInt("r3xp",0));\n  preferences.end();\n\n  // Check only magic number')
+                s,n=re.subn(r'(?m)(^[ \t]*PetState[ \t]+loaded\s*;\s*preferences\.getBytes\(\s*"data"\s*,\s*&loaded\s*,\s*sizeof\(\s*loaded\s*\)\s*\)\s*;)',r'\1\n  r3XP=min(4900UL,(unsigned long)preferences.getUInt("r3xp",0));',s)
+        if n!=1: raise ValueError('R3: petLoad XP anchor count='+str(n))
         swap('pet.isAlive = false;\n      currentMenu = MENU_DEAD;\n      beepDeath();','r3Care();\n      petSave();')
         swap('  initMeadow();\n\n  // Check if setup is needed','  if(!pet.isAlive||!pet.hunger||!pet.happiness||!pet.hygiene){r3Care();petSave();}\n  initMeadow();\n\n  // Check if setup is needed')
         # Remove dangerous automatic reset branch entirely.
