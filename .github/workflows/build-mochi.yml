@@ -1,4 +1,4 @@
-name: Build Snoopy Meteor Plus R2
+name: Build Mochi R5 Studio
 permissions:
   contents: read
 jobs:
@@ -252,9 +252,843 @@ jobs:
         framework = arduino
         monitor_speed = 115200
         lib_deps = olikraus/U8g2@^2.36.0
-        build_flags = -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1
+        build_flags = -DARDUINO_USB_CDC_ON_BOOT=1
         INI
-        
+    - name: Apply R3 beta upgrades
+      working-directory: meteor
+      run: |
+        set -euo pipefail
+        git clone --depth 1 https://github.com/joelbaby/esp32-oled-animated-faces.git ../r3-faces
+        cp -a ../r3-faces/include/. src/
+        mkdir -p output
+        cp ../r3-faces/LICENSE output/ANIMATION-LICENSE.txt
+        git -C ../r3-faces rev-parse HEAD > output/ANIMATION-COMMIT.txt
+        if [ -d ../r3-faces/third_party ]; then find ../r3-faces/third_party -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' -o -iname 'ATTRIBUTION*' \) -exec sh -c 'for f do cp "$f" "output/OTTO-$(basename "$f")"; done' sh {} +; fi
+        python - <<'PY'
+        from pathlib import Path
+        import re
+        p = Path('src/MeteorVirtualPetESP.ino')
+        s = p.read_text(encoding='utf-8')
+        def swap(a,b):
+            global s
+            if s.count(a)!=1: raise ValueError('R3 anchor: '+a[:90])
+            s=s.replace(a,b,1)
+        def body(sig,new):
+            global s
+            if s.count(sig)!=1: raise ValueError('R3 function: '+sig)
+            i=s.index(sig); j=i+len(sig); n=1
+            while n and j<len(s):
+                n+=(s[j]=='{')-(s[j]=='}'); j+=1
+            if n: raise ValueError('Unclosed '+sig)
+            s=s[:i]+sig+'\n'+new+'\n}'+s[j:]
+        # Stable persisted profile; retain old NVS layout and names.
+        swap('PetState pet;', '''PetState pet;
+        static uint32_t r3XP=0;
+        static bool r3Profile=false;
+        static unsigned long r3KeyTime=0;
+        static uint8_t r3Game=0;
+        static bool r3Tap=false;
+        static void r3Care(){
+          pet.isAlive=true;
+          if(pet.hunger<1)pet.hunger=1;
+          if(pet.happiness<1)pet.happiness=1;
+          if(pet.hygiene<1)pet.hygiene=1;
+        }
+        static void r3Award(unsigned n){
+          r3XP=min(4900UL,(unsigned long)r3XP+n);
+        }''')
+        swap('void petReset() {','void petReset() {\n  r3XP=0;')
+        swap('preferences.putBytes("data", &pet, sizeof(pet));','preferences.putBytes("data", &pet, sizeof(pet));\n  preferences.putUInt("r3xp",r3XP);')
+        swap('preferences.getBytes("data", &loaded, sizeof(loaded));\n  preferences.end();\n\n  // Check only magic number', 'preferences.getBytes("data", &loaded, sizeof(loaded));\n  r3XP=min(4900UL,(unsigned long)preferences.getUInt("r3xp",0));\n  preferences.end();\n\n  // Check only magic number')
+        swap('pet.isAlive = false;\n      currentMenu = MENU_DEAD;\n      beepDeath();','r3Care();\n      petSave();')
+        swap('  initMeadow();\n\n  // Check if setup is needed','  if(!pet.isAlive||!pet.hunger||!pet.happiness||!pet.hygiene){r3Care();petSave();}\n  initMeadow();\n\n  // Check if setup is needed')
+        # Remove dangerous automatic reset branch entirely.
+        s,n=re.subn(r'(?s)(if \(currentMenu == MENU_DEAD\) \{)\s*petReset\(\);.*?\breturn;\s*\}',r'\1\n      r3Care();petSave();currentMenu=MENU_MAIN;return;\n    }',s)
+        if n!=1:raise ValueError('Death screen anchor')
+        s,n=re.subn(r'(?m)^#define POOP_CHANCE\s+25\b','#define POOP_CHANCE 5',s)
+        if n!=1:raise ValueError('POOP_CHANCE anchor')
+        # Slower attrition, no negative experience for touching.
+        s=s.replace('clampStat(pet.hunger - 3)','clampStat(pet.hunger - 1)').replace('clampStat(pet.hunger - 2)','clampStat(pet.hunger - 1)')
+        s=s.replace('2 - upgrades.toyLevel','1 - upgrades.toyLevel').replace('2 - upgrades.deodorantLevel','1 - upgrades.deodorantLevel')
+        s=s.replace('pet.poopCount * 3','pet.poopCount').replace('(int)(2 * tiredness)','(int)tiredness')
+        s=re.sub(r'clampStat\(pet\.energy - (?:10|15|20)\)', 'clampStat(pet.energy - 2)',s)
+        s=s.replace('clampStat(pet.hygiene - 10)','clampStat(pet.hygiene - 1)')
+        swap('pet.careScore += (pet.hunger + pet.happiness + pet.hygiene) / 3;', 'pet.careScore=min(65535UL,(unsigned long)pet.careScore+(pet.hunger+pet.happiness+pet.hygiene)/3);')
+        # Require another deliberate double tap to confirm reset within this menu.
+        swap('      // YES - reset\n      petReset();', '''      static unsigned long resetArmed=0;
+              if(!resetArmed||millis()-resetArmed>4000){resetArmed=millis();beepWarning();return;}
+              resetArmed=0;
+              petReset();''')
+        # Audio, display, input. No pin changes.
+        swap('display.begin();','display.begin();\n  display.setBusClock(400000);')
+        swap('xQueueCreate(16,sizeof(SnoopyNote))','xQueueCreate(32,sizeof(SnoopyNote))')
+        swap('  loadSettings();','  loadSettings();\n  beep(523,150);beep(659,150);beep(784,150);beep(1047,300);beep(784,100);beep(1319,350);')
+        for fn,notes in {'beepEvolution':'beep(523,100);beep(659,100);beep(784,100);beep(1047,220);','beepEat':'beep(380+random(150),60);beep(650+random(100),55);','beepHit':'beep(320,65);beep(180,90);','beepJump':'beep(640,30);beep(920,35);','beepGameWin':'beep(659,120);beep(784,120);beep(988,120);beep(1319,250);'}.items():
+            body('void '+fn+'() {',notes)
+        body('static void snoopyPoll() {',r'''  unsigned long now=millis();
+          if(snoopyKey && now-r3KeyTime>450)snoopyKey=0;
+          snoopyPet=false;
+          bool raw=digitalRead(TOUCH_PIN)==HIGH;
+          if(snoopyContext!=(int)currentMenu){
+            snoopyContext=(int)currentMenu;snoopyTaps=0;snoopyKey=0;
+            snoopyJump=false;snoopyDirection=false;snoopySuppress=raw||snoopyStable;
+          }
+          if(raw!=snoopyRaw){snoopyRaw=raw;snoopyChanged=now;}
+          if(raw!=snoopyStable && now-snoopyChanged>=8){
+            snoopyStable=raw;
+            if(raw){
+              snoopyStarted=now;
+              if(!snoopySuppress){
+                if(r3Game)r3Tap=true;
+                else if(currentMenu==MENU_JUMPING&&!jumpIsJumping)snoopyJump=true;
+                else if(currentMenu==MENU_PLAYING||currentMenu==MENU_CATCHING)snoopyDirection=!snoopyDirection;
+              }
+            }else if(snoopySuppress){snoopySuppress=false;}
+            else if(!r3Game && currentMenu!=MENU_JUMPING && currentMenu!=MENU_PLAYING && currentMenu!=MENU_CATCHING){
+              if(now-snoopyStarted>=450){snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;snoopyTaps=0;}
+              else{snoopyTaps++;snoopyReleased=now;}
+            }
+          }
+          if(snoopyStable&&!snoopySuppress&&now-snoopyStarted>=1500){
+            snoopySuppress=true;snoopyTaps=0;snoopyKey=0;snoopyJump=false;
+            if(currentMenu==MENU_SETUP){
+              if(setupState==SETUP_NAME_CHAR)setupState=SETUP_NAME_CONFIRM;
+              else{snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;}
+            }else if(currentMenu==MENU_EATING||currentMenu==MENU_CLEANING){
+              animStep=150;lastAnimStep=0;snoopyFace=true;
+            }else{
+              r3Game=0;r3Tap=false;currentMenu=MENU_MAIN;
+              snoopyFace=true;snoopyClock=false;r3Profile=false;
+            }
+          }
+          if(!snoopyStable&&!snoopySuppress&&snoopyTaps&&now-snoopyReleased>=150){
+            if(snoopyTaps==1)snoopyKey=BTN_RIGHT_PIN;
+            else if(snoopyTaps==2)snoopyKey=BTN_LEFT_PIN;
+            else if(currentMenu==MENU_MAIN)snoopyPet=true;
+            r3KeyTime=now;snoopyTaps=0;
+          }''')
+        # Licensed monochrome animations from upstream OLED library.
+        swap('#include "snoopy_frames.h"','#include "animated_faces.h"')
+        body('static void snoopyDrawCompanion() {',r'''  display.clearBuffer();display.setFont(u8g2_font_6x10_tf);
+          char b[32];
+          if(r3Profile){
+            unsigned long lv=1+r3XP/100;
+            display.drawStr(2,10,"TIEN HOA / EXP");
+            snprintf(b,sizeof(b),"Cap %lu | %u xu",lv,(unsigned)pet.coins);display.drawStr(2,23,b);
+            snprintf(b,sizeof(b),"EXP %lu / %lu",(unsigned long)r3XP,min(4900UL,lv*100));display.drawStr(2,36,b);
+            display.drawFrame(2,40,124,9);display.drawBox(4,42,lv>=50?120:(r3XP%100)*120/100,5);
+            snprintf(b,sizeof(b),"Cham soc: %u",(unsigned)pet.careScore);display.drawStr(2,61,b);
+          }else if(snoopyClock){
+            snprintf(b,sizeof(b),"%02u:%02u",(unsigned)clockHour,(unsigned)clockMinute);
+            display.setFont(u8g2_font_10x20_tf);display.drawStr(39,35,b);
+            display.setFont(u8g2_font_6x10_tf);display.drawStr(2,62,"2x: EXP  Giu: Menu");
+          }else{
+            static animated_faces::Player player(0);
+            static uint8_t frame[animated_faces::FrameBytes];
+            static int lastMood=-1, idx=-1;
+            static unsigned long last=0;
+            const char* sleep[]={"sleepy","relaxed"};
+            const char* happy[]={"happy","laughing","funny","winking","loving"};
+            const char* idle[]={"neutral","happy","thinking","cool","silly","relaxed","confused","confident"};
+            unsigned long now=millis();
+            int mood=pet.isSleeping?0:((int32_t)(snoopyMoodUntil-now)>0?1:2);
+            if(mood!=lastMood||now-last>=4000){
+              int count=mood==0?2:(mood==1?5:8);
+              int next=random(count);if(mood==lastMood&&next==idx)next=(next+1)%count;
+              player.Select(mood==0?sleep[next]:(mood==1?happy[next]:idle[next]),now,true);
+              idx=next;last=now;lastMood=mood;
+            }
+            player.Draw(now,frame,sizeof(frame));
+            display.drawBitmap(0,16,16,48,frame);
+            snprintf(b,sizeof(b),"%02u:%02u  %s",(unsigned)clockHour,(unsigned)clockMinute,pet.isSleeping?"Ngu":"MOCHI");
+            display.drawStr(2,10,b);
+          }
+          display.sendBuffer();''')
+        body('static void snoopyCompanionInput() {',r'''  if(snoopyKey==BTN_SELECT_PIN){snoopyFace=false;snoopyClock=false;r3Profile=false;snoopyKey=0;beepConfirm();return;}
+          if(snoopyKey==BTN_LEFT_PIN){
+            if(r3Profile){r3Profile=false;snoopyClock=false;}
+            else if(snoopyClock){snoopyClock=false;r3Profile=true;}
+            else snoopyClock=true;
+            snoopyKey=0;beepSelect();return;
+          }
+          if(snoopyKey==BTN_RIGHT_PIN||snoopyPet){
+            if(snoopyClock||r3Profile){snoopyClock=false;r3Profile=false;}
+            else{int old=pet.happiness;handleTouch();if(pet.happiness>old)r3Award(1);
+              snoopyMoodUntil=millis()+4500;beep(650+random(250),75);beep(980+random(300),130);}
+            snoopyKey=0;snoopyPet=false;
+          }''')
+        # Add two one-touch games. Original Jump is retained as T-Rex.
+        swap('const uint8_t GAME_COUNT = 8;','const uint8_t GAME_COUNT = 10;')
+        swap('"8. << Exit >>"','"8. Flappy Bird", "9. Ne xe", "10. Thoat"')
+        swap('case 7:\n      currentMenu = MENU_MAIN;','case 7: r3Start(1); break;\n    case 8: r3Start(2); break;\n    case 9:\n      currentMenu = MENU_MAIN;')
+        swap('void handleInput() {',r'''static int r3Score=0,r3Obstacle=0,r3Lane=0,r3Enemy=0,r3Gap=0;
+        static float r3Y=30,r3V=0;
+        static unsigned long r3Tick=0,r3Result=0;
+        static bool r3Ended=false;
+        static void r3Start(uint8_t mode){
+          r3Game=mode;r3Tap=false;r3Ended=false;r3Score=0;r3Y=30;r3V=0;
+          r3Obstacle=mode==1?120:66;r3Lane=0;r3Enemy=random(2);r3Gap=random(24,43);r3Tick=millis();beepConfirm();
+        }
+        static void r3Play(){
+          unsigned long now=millis();
+          if(r3Ended){if(r3Tap||now-r3Result>=1800){r3Game=0;r3Tap=false;}return;}
+          if(r3Tap){r3Tap=false;if(r3Game==1)r3V=-2.8f;else r3Lane^=1;beep(880,35);}
+          if(now-r3Tick<30)return;r3Tick=now;
+          bool hit=false;display.clearBuffer();display.setFont(u8g2_font_6x10_tf);
+          if(r3Game==1){
+            r3V+=0.19f;r3Y+=r3V;r3Obstacle-=2;
+            if(r3Obstacle<-10){r3Obstacle=127;r3Gap=random(24,43);r3Score++;beep(1000,40);}
+            hit=r3Y<13||r3Y>60||(r3Obstacle<29&&r3Obstacle+10>18&&(r3Y-3<r3Gap-12||r3Y+3>r3Gap+12));
+            int left=max(0,r3Obstacle),width=max(0,min(128,r3Obstacle+10)-left);
+            if(width){display.drawBox(left,10,width,r3Gap-22);display.drawBox(left,r3Gap+12,width,52-r3Gap);}
+            display.drawDisc(23,(int)constrain(r3Y,13.0f,60.0f),3);
+          }else{
+            r3Obstacle-=2;if(r3Obstacle<-12){r3Obstacle=66;r3Enemy=random(2);r3Score++;beep(1000,40);}
+            int x=46+r3Lane*25,ex=46+r3Enemy*25,y=64-r3Obstacle;
+            hit=r3Lane==r3Enemy&&y+12>=48&&y<=60;
+            display.drawVLine(37,10,54);display.drawVLine(88,10,54);
+            for(int yy=10;yy<64;yy+=8)display.drawVLine(63,yy,4);
+            display.drawFrame(x,48,10,13);if(y>=10&&y<64)display.drawBox(ex,y,10,min(12,64-y));
+          }
+          char b[24];snprintf(b,sizeof(b),"Diem: %d",r3Score);display.drawStr(2,9,b);
+          if(hit){
+            r3Ended=true;r3Result=now;unsigned reward=min(30,2+r3Score*2);r3Award(reward);
+            pet.coins=min((int)pet.coins+r3Score,MAX_COINS);petSave();beepHit();
+            display.clearBuffer();display.drawStr(14,15,"KET THUC");display.drawStr(14,30,b);
+            snprintf(b,sizeof(b),"+%u EXP",reward);display.drawStr(14,44,b);display.drawStr(2,62,"Cham: quay lai");
+          }
+          display.sendBuffer();
+        }
+        void handleInput() {''')
+        # Reward/save only on actual care/game completion, not force-exit.
+        swap('  // Special updates','  MenuState r3Before=currentMenu;\n  // Special updates')
+        swap('  // Drawing\n  switch (currentMenu)',r'''  if(currentMenu==MENU_MAIN&&r3Before!=MENU_MAIN){
+            if(r3Before==MENU_EATING||r3Before==MENU_CLEANING||r3Before==MENU_PLAYING||r3Before==MENU_JUMPING||r3Before==MENU_MEMORY||r3Before==MENU_CATCHING||r3Before==MENU_QUIZ||r3Before==MENU_CASTLE||r3Before==MENU_SNAKE){r3Award(5);petSave();}
+          }
+          static unsigned long r3Draw=0;
+          if(now-r3Draw<32){delay(1);return;}r3Draw=now;
+          // Drawing
+          switch (currentMenu)''')
+        swap('  updateClock();','  updateClock();\n  if(r3Game){r3Play();delay(1);return;}')
+        s=s.replace('delay(2500);','delay(600);')
+        s,n=re.subn(r'(?m)^  delay\(20\);\s*\n\}\s*$', '  delay(1);\n}\n',s)
+        if n!=1: raise ValueError('Loop delay anchor')
+        # Partial Vietnamese translations within the existing narrow display font.
+        for a,b in {'SET NAME':'DAT TEN','SET TIME':'CAI GIO','STATISTICS':'TRANG THAI','SELECT GAME':'TRO CHOI','GAME OVER!':'KET THUC','GAME OVER':'KET THUC','Time':'Gio','Name':'Ten','Hunger':'Do no','Happiness':'Vui ve','Hygiene':'Ve sinh','Energy':'Nang luong','Type':'Giai doan','Mood':'Tam trang','Age':'Tuoi','>> Settings <<':'>> Cai dat <<','2. Jump':'2. T-Rex','3. Memory':'3. Ghi nho','4. Catch food':'4. Hung do an','5. Quiz':'5. Do vui','6. Castle':'6. Lau dai','7. Snake':'7. Ran','L/R:letter SEL:next':'1x:+ 2x:- Giu:OK','v:0.8.2-C3':'R3-beta'}.items():
+            s=s.replace('"'+a+'"','"'+b+'"')
+        p.write_text(s,encoding='utf-8')
+        ini=Path('platformio.ini');t=ini.read_text();t=re.sub(r'(?m)^build_flags\s*=.*$', 'build_flags = -std=gnu++17 -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1',t)
+        if 'build_unflags' not in t:t+='\nbuild_unflags = -std=gnu++11\n'
+        ini.write_text(t)
+        print('R3 patch complete')
+        PY
+    - name: Add R4 local Studio, Vietnamese UI and expressive audio
+      working-directory: meteor
+      run: |
+        cat > src/mochi_page.h <<'R4EOF'
+        #pragma once
+        #include <Arduino.h>
+        static const char MOCHI_PAGE[] PROGMEM = R"MOCHIPAGE(<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mochi Studio</title><style>*{box-sizing:border-box}body{background:#11151c;color:#edf1f6;font:16px system-ui;margin:0}main{max-width:680px;margin:auto;padding:20px}section{background:#1e2530;padding:16px;border-radius:16px;margin:14px 0}h1,h2{margin:0 0 12px}h2{font-size:18px}small,p{color:#bac6d6}label{display:block;margin:12px 0 6px}button,select,input{font:inherit}button,select,input[type=file]{max-width:100%;padding:10px;border:1px solid #536278;border-radius:9px;background:#303c50;color:white}button{cursor:pointer;margin:6px 4px 0 0}button:disabled{opacity:.5}input[type=range]{width:100%}canvas{width:100%;max-width:384px;image-rendering:pixelated;background:black;border:2px solid #536278;border-radius:8px;display:block;margin:auto}.status{white-space:pre-wrap;overflow-wrap:anywhere}#slots div{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #394555;padding:6px 0}.primary{background:#345e98}a{color:#9ec7ff}</style><main><h1>Mochi Studio</h1><p>Quản lý hoạt ảnh và âm thanh ngay trên thiết bị. Không cần Internet.</p><section><h2>Bộ nhớ hoạt ảnh</h2><div id="slots">Đang đọc...</div><p id="space"></p><button id="format" hidden>Khởi tạo vùng GIF</button></section><section><h2>Thêm GIF</h2><label>Chọn vị trí</label><select id="slot"><option value="0">Bình thường 1</option><option value="1">Bình thường 2</option><option value="2">Bình thường 3</option><option value="3">Ngủ 1</option><option value="4">Ngủ 2</option><option value="5">Ngủ 3</option></select><label>Tệp GIF</label><input id="gif" type="file" accept="image/gif,.gif"><label><input id="invert" type="checkbox"> Đảo màu đen / trắng</label><label>Ngưỡng trắng <span id="threshText">128</span></label><input type="range" id="thresh" min="32" max="224" value="128"><canvas id="preview" width="128" height="64"></canvas><p id="info">Chọn GIF để xem trước.</p><button class="primary" id="upload" disabled>Lưu lên Mochi</button><p><small>Tối đa 120 khung / vị trí; GIF dài sẽ lấy 120 khung đầu. Giữ tỉ lệ ảnh, nền đen. Tệp GIF gốc tối đa 8 MB và 512×512.</small></p></section><section><h2>Tùy chỉnh</h2><label>Tốc độ GIF <span id="speedText">1.00×</span></label><input type="range" id="speed" min="25" max="200" step="5" value="100"><label>Âm lượng <span id="volumeText">65%</span></label><input type="range" id="volume" min="0" max="100" value="65"><label>Kiểu âm thanh</label><select id="style"><option value="0">Mochi điện tử mềm</option><option value="1">Arcade vui nhộn</option><option value="2">Nhẹ nhàng</option></select><button id="save">Lưu cài đặt</button><button id="test">Nghe thử</button></section><p class="status" id="msg" role="status"></p></main><script>
+        const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+        const names=['Bình thường 1','Bình thường 2','Bình thường 3','Ngủ 1','Ngủ 2','Ngủ 3'];
+        let frames=[],timer=0,gen=0,busy=false;
+        // Decode GIF LZW, compositing transparency, interlacing and disposal 2/3.
+        function lzw(data,min,expected){if(min<2||min>8)throw Error('LZW không hợp lệ');let clear=1<<min,end=clear+1,size=min+1,next=end+1,bit=0,old=null,dict=[],out=new Uint8Array(expected),pos=0;function reset(){dict=Array.from({length:clear},(_,i)=>[i]);size=min+1;next=end+1;old=null;}reset();while(bit+size<=data.length*8){let c=0;for(let j=0;j<size;j++,bit++)c|=((data[bit>>3]>>(bit&7))&1)<<j;if(c===clear){reset();continue}if(c===end)break;let seq=dict[c];if(!seq&&c===next&&old)seq=old.concat(old[0]);if(!seq)throw Error('Dữ liệu GIF hỏng');for(let v of seq){if(pos>=expected)break;out[pos++]=v;}if(old&&next<4096){dict[next++]=old.concat(seq[0]);if(next===(1<<size)&&size<12)size++;}old=seq;if(pos===expected)break;}if(pos!==expected)throw Error('GIF thiếu dữ liệu');return out;}
+        function decodeGIF(a){let p=0;function byte(){if(p>=a.length)throw Error('GIF thiếu dữ liệu');return a[p++]}function word(){return byte()|byte()<<8}function take(n){if(p+n>a.length)throw Error('GIF thiếu dữ liệu');let r=a.subarray(p,p+n);p+=n;return r}function table(n){return take(n*3)}function blocks(){let chunks=[],n,len=0;while(n=byte()){chunks.push(take(n));len+=n}let b=new Uint8Array(len),off=0;for(let c of chunks){b.set(c,off);off+=c.length}return b}let sig=String.fromCharCode(...take(6));if(!/^GIF8[79]a$/.test(sig))throw Error('Không phải GIF');let w=word(),h=word();if(!w||!h||w>512||h>512)throw Error('GIF tối đa 512×512');let flag=byte(),bg=byte();byte();let global=flag&128?table(1<<((flag&7)+1)):null;let rgba=new Uint8ClampedArray(w*h*4),frames=[],g={delay:100,trans:-1,dispose:0},prev=null;function fillRect(x,y,ww,hh,col){for(let j=y;j<y+hh;j++)for(let i=x;i<x+ww;i++){let k=(j*w+i)*4;rgba.set(col,k)}}function background(){return global&&bg*3+2<global.length?[global[bg*3],global[bg*3+1],global[bg*3+2],255]:[0,0,0,0]};while(p<a.length&&frames.length<120){let type=byte();if(type===0x3b)break;if(type===0x21){let label=byte();if(label===0xf9){if(byte()!==4)throw Error('GIF GCE lỗi');let f=byte(),delay=word(),t=byte();if(byte()!==0)throw Error('GIF GCE lỗi');g={delay:Math.max(40,Math.min(2000,delay*10||100)),trans:f&1?t:-1,dispose:(f>>2)&7};}else blocks();continue}if(type!==0x2c)throw Error('Khối GIF không hợp lệ');if(prev){if(prev.dispose===2)fillRect(prev.x,prev.y,prev.w,prev.h,prev.trans>=0?[0,0,0,0]:background());else if(prev.dispose===3&&prev.back)rgba.set(prev.back)}else if(g.trans<0)fillRect(0,0,w,h,background());let x=word(),y=word(),fw=word(),fh=word(),f=byte();if(!fw||!fh||x+fw>w||y+fh>h)throw Error('Khung GIF vượt kích thước');let pal=f&128?table(1<<((f&7)+1)):global;if(!pal)throw Error('GIF không có bảng màu');let min=byte(),idx=lzw(blocks(),min,fw*fh),back=g.dispose===3?rgba.slice():null,rows=[];if(f&64){for(let [start,step] of [[0,8],[4,8],[2,4],[1,2]])for(let r=start;r<fh;r+=step)rows.push(r)}else for(let r=0;r<fh;r++)rows.push(r);for(let r=0;r<fh;r++)for(let c=0;c<fw;c++){let v=idx[r*fw+c];if(v===g.trans)continue;let q=v*3;if(q+2>=pal.length)throw Error('Bảng màu lỗi');let k=((y+rows[r])*w+x+c)*4;rgba[k]=pal[q];rgba[k+1]=pal[q+1];rgba[k+2]=pal[q+2];rgba[k+3]=255;}frames.push({rgba:rgba.slice(),delay:g.delay});prev={x,y,w:fw,h:fh,back,...g};g={delay:100,trans:-1,dispose:0};}if(!frames.length)throw Error('GIF không có khung');return{w,h,frames};}
+        function convert(decoded,threshold,invert){let canvas=document.createElement('canvas');canvas.width=decoded.w;canvas.height=decoded.h;let cx=canvas.getContext('2d');let target=document.createElement('canvas');target.width=128;target.height=64;let tx=target.getContext('2d',{willReadFrequently:true});let scale=Math.min(128/decoded.w,64/decoded.h),w=Math.max(1,Math.round(decoded.w*scale)),h=Math.max(1,Math.round(decoded.h*scale));return decoded.frames.map(f=>{cx.putImageData(new ImageData(f.rgba,decoded.w,decoded.h),0,0);tx.fillStyle='#000';tx.fillRect(0,0,128,64);tx.drawImage(canvas,Math.floor((128-w)/2),Math.floor((64-h)/2),w,h);let p=tx.getImageData(0,0,128,64).data,b=new Uint8Array(1024);for(let i=0;i<8192;i++){let k=i*4,v=(p[k]*.299+p[k+1]*.587+p[k+2]*.114)>=threshold;if(v!==invert)b[i>>3]|=128>>(i&7)}return{b,delay:f.delay}})}
+        function pack(fs){let b=new Uint8Array(8+1026*fs.length),d=new DataView(b.buffer);b.set([77,71,70,49]);d.setUint16(4,fs.length,true);d.setUint16(6,1024,true);fs.forEach((f,i)=>{let o=8+i*1026;d.setUint16(o,f.delay,true);b.set(f.b,o+2)});return b}
+        function preview(){clearTimeout(timer);let i=0,c=$('preview').getContext('2d'),im=c.createImageData(128,64);function draw(){if(!frames.length)return;let f=frames[i++%frames.length];for(let j=0;j<8192;j++){let v=f.b[j>>3]&(128>>(j&7))?255:0;im.data.set([v,v,v,255],j*4)}c.putImageData(im,0,0);timer=setTimeout(draw,Math.max(40,f.delay*100/+$('speed').value))}draw()}
+        let decoded=null;function reconvert(){if(!decoded)return;frames=convert(decoded,+$('thresh').value,$('invert').checked);$('info').textContent=`${frames.length} khung · ${(pack(frames).length/1024).toFixed(1)} KB`;preview();$('upload').disabled=busy;}
+        $('gif').onchange=async()=>{let id=++gen;decoded=null;frames=[];$('upload').disabled=true;clearTimeout(timer);try{let f=$('gif').files[0];if(!f)return;if(f.size>8*1024*1024)throw Error('Tệp quá 8 MB');let a=new Uint8Array(await f.arrayBuffer());if(id!==gen)return;decoded=decodeGIF(a);reconvert();say('Đã chuyển GIF.')}catch(e){say(e.message)}};$('invert').onchange=reconvert;$('thresh').oninput=()=>{$('threshText').textContent=$('thresh').value;reconvert()};
+        async function req(url,options){let r=await fetch(url,options);if(!r.ok)throw Error(await r.text());return r}async function post(url,params){return req(url,{method:'POST',body:new URLSearchParams(params)})}async function refresh(){let d=await(await req('/api/state')).json();$('speed').value=d.speed;$('volume').value=d.volume;$('style').value=d.style;labels();$('space').textContent=d.fs?`Đã dùng ${Math.round(d.used/1024)} / ${Math.round(d.total/1024)} KB`:'Vùng GIF chưa được khởi tạo.';$('format').hidden=d.fs;$('slots').replaceChildren();d.slots.forEach((n,i)=>{let row=document.createElement('div'),t=document.createElement('span');t.textContent=names[i]+': '+(n?n+' khung':'Trống');row.append(t);if(n){let b=document.createElement('button');b.textContent='Xóa';b.onclick=async()=>{if(confirm('Xóa '+names[i]+'?'))try{await post('/api/delete',{slot:i});await refresh()}catch(e){say(e.message)}};row.append(b)}$('slots').append(row)})}function labels(){$('speedText').textContent=(+$('speed').value/100).toFixed(2)+'×';$('volumeText').textContent=$('volume').value+'%'}$('speed').oninput=labels;$('volume').oninput=labels;$('format').onclick=async()=>{if(confirm('Khởi tạo vùng GIF? Thao tác này chỉ xóa vùng tệp GIF, không xóa tiến trình thú cưng.'))try{await post('/api/init',{});await refresh();say('Đã khởi tạo.')}catch(e){say(e.message)}};
+        $('upload').onclick=async()=>{if(busy||!frames.length)return;busy=true;$('upload').disabled=true;try{let f=new FormData();f.append('file',new Blob([pack(frames)],{type:'application/octet-stream'}),'frames.mgf');say('Đang lưu…');await req('/api/upload?slot='+$('slot').value,{method:'POST',body:f});await refresh();say('Đã lưu GIF thành công.')}catch(e){say(e.message)}finally{busy=false;$('upload').disabled=!frames.length}};
+        $('save').onclick=async()=>{try{await post('/api/config',{speed:$('speed').value,volume:$('volume').value,style:$('style').value});say('Đã lưu cài đặt.')}catch(e){say(e.message)}};$('test').onclick=async()=>{try{await post('/api/test',{volume:$('volume').value,style:$('style').value});say('Đang phát âm thanh thử trên Mochi.')}catch(e){say(e.message)}};refresh().catch(e=>say(e.message));
+        </script></html>
+        )MOCHIPAGE";
+
+        R4EOF
+        cat > src/mochi_local.h <<'R4EOF'
+        #pragma once
+        #include <Arduino.h>
+        #include <WiFi.h>
+        #include <WebServer.h>
+        #include <LittleFS.h>
+        #include <Preferences.h>
+        #include <esp_system.h>
+        #include "mochi_page.h"
+
+        static WebServer r4Server(80);
+        static bool r4Active=false, r4FS=false, r4MountedOnce=false, r4TestPending=false;
+        static volatile uint8_t r4Volume=65, r4Style=0;
+        static uint16_t r4Speed=100;
+        static char r4Password[9];
+        static File r4Upload, r4Playback;
+        static bool r4UploadOK=false;
+        static uint32_t r4UploadSize=0, r4Activity=0, r4Due=0, r4ClipStart=0;
+        static int r4UploadSlot=-1,r4Playing=-1,r4LastSlot=-1,r4SleepState=-1;
+        static uint16_t r4Index=0,r4Count=0;
+        static uint8_t r4Frame[1024];
+        static bool r4FrameOK=false;
+        static uint16_t r4Known[6]={0};
+        static constexpr uint32_t R4_MAX_FILE=8+120*1026;
+        static String r4Path(int slot){return String("/gif")+slot+".mgf";}
+        static int r4Slot(){String v=r4Server.arg("slot");return v.length()==1&&v[0]>='0'&&v[0]<='5'?v[0]-'0':-1;}
+        static void r4ClosePlayback(){if(r4Playback)r4Playback.close();r4Playing=-1;r4FrameOK=false;r4Index=0;r4Count=0;}
+        static uint16_t r4Check(File &f,bool thorough=false){
+          uint8_t h[8];if(!f||!f.seek(0)||f.read(h,8)!=8||memcmp(h,"MGF1",4))return 0;
+          uint16_t n=h[4]|(h[5]<<8);if(!n||n>120||h[6]!=0||h[7]!=4||f.size()!=8UL+1026UL*n)return 0;
+          if(thorough){for(unsigned i=0;i<n;i++){uint8_t d[2];if(!f.seek(8UL+1026UL*i)||f.read(d,2)!=2)return 0;unsigned ms=d[0]|(d[1]<<8);if(ms<40||ms>2000)return 0;}}
+          return n;
+        }
+        static uint16_t r4SlotCount(int i){if(!r4FS)return 0;File f=LittleFS.open(r4Path(i),"r");return r4Check(f);}
+        static void r4Scan(){for(int i=0;i<6;i++)r4Known[i]=r4SlotCount(i);}
+        static void r4Recover(){for(int i=0;i<6;i++){String p=r4Path(i),b=p+".bak";if(!LittleFS.exists(p)&&LittleFS.exists(b))LittleFS.rename(b,p);else if(LittleFS.exists(b))LittleFS.remove(b);}LittleFS.remove("/incoming.mgf");r4Scan();}
+        static void r4Init(){
+          if(r4MountedOnce)return;r4MountedOnce=true;
+          r4FS=LittleFS.begin(false,"/littlefs",5,"spiffs");if(r4FS)r4Recover();
+          Preferences p;if(p.begin("mochi4",true)){r4Speed=constrain(p.getUShort("speed",100),25,200);r4Volume=constrain(p.getUChar("volume",65),0,100);r4Style=constrain(p.getUChar("style",0),0,2);p.end();}
+        }
+        static void r4ConfigSave(){Preferences p;if(p.begin("mochi4",false)){p.putUShort("speed",r4Speed);p.putUChar("volume",r4Volume);p.putUChar("style",r4Style);p.end();}}
+        static bool r4ReadNumber(const char* k,int lo,int hi,int &out){String v=r4Server.arg(k);if(!v.length()||v.length()>3)return false;for(unsigned i=0;i<v.length();i++)if(v[i]<'0'||v[i]>'9')return false;out=v.toInt();return out>=lo&&out<=hi;}
+        static void r4TouchWeb(){r4Activity=millis();}
+        static void r4Reply(int code,const char* msg){r4TouchWeb();r4Server.send(code,"text/plain; charset=utf-8",msg);}
+        static void r4Routes(){
+          r4Server.on("/",HTTP_GET,[](){r4TouchWeb();r4Server.send_P(200,"text/html; charset=utf-8",MOCHI_PAGE);});
+          r4Server.on("/api/state",HTTP_GET,[](){r4TouchWeb();String j="{\"fs\":";j+=r4FS?"true":"false";j+=",\"speed\":"+String(r4Speed)+",\"volume\":"+String((unsigned)r4Volume)+",\"style\":"+String((unsigned)r4Style)+",\"total\":"+String(r4FS?LittleFS.totalBytes():0)+",\"used\":"+String(r4FS?LittleFS.usedBytes():0)+",\"slots\":[";for(int i=0;i<6;i++){if(i)j+=",";j+=String(r4SlotCount(i));}j+="]}";r4Server.send(200,"application/json",j);});
+          r4Server.on("/api/init",HTTP_POST,[](){if(r4FS){r4Reply(409,"Vùng GIF đã hoạt động");return;}r4FS=LittleFS.begin(true,"/littlefs",5,"spiffs");if(r4FS){r4Recover();r4Reply(200,"OK");}else r4Reply(500,"Không khởi tạo được vùng GIF");});
+          r4Server.on("/api/config",HTTP_POST,[](){int a,b,c;if(!r4ReadNumber("speed",25,200,a)||!r4ReadNumber("volume",0,100,b)||!r4ReadNumber("style",0,2,c)){r4Reply(400,"Thông số không hợp lệ");return;}r4Speed=a;r4Volume=b;r4Style=c;r4ConfigSave();r4Reply(200,"OK");});
+          r4Server.on("/api/test",HTTP_POST,[](){int b,c;if(!r4ReadNumber("volume",0,100,b)||!r4ReadNumber("style",0,2,c)){r4Reply(400,"Thông số không hợp lệ");return;}r4Volume=b;r4Style=c;r4TestPending=true;r4Reply(200,"OK");});
+          r4Server.on("/api/delete",HTTP_POST,[](){int i=r4Slot();if(!r4FS||i<0){r4Reply(400,"Vị trí không hợp lệ");return;}r4ClosePlayback();String p=r4Path(i);if(LittleFS.exists(p)&&!LittleFS.remove(p)){r4Reply(500,"Không xóa được");return;}LittleFS.remove(p+".bak");r4Scan();r4Reply(200,"OK");});
+          r4Server.on("/api/upload",HTTP_POST,[](){
+            if(r4Upload)r4Upload.close();if(!r4UploadOK||r4UploadSlot<0){if(r4FS)LittleFS.remove("/incoming.mgf");r4Reply(400,"Tệp lỗi, chưa khởi tạo hoặc vượt giới hạn");return;}
+            File f=LittleFS.open("/incoming.mgf","r");bool ok=r4Check(f,true)>0;f.close();if(!ok){LittleFS.remove("/incoming.mgf");r4Reply(400,"Định dạng không hợp lệ");return;}
+            r4ClosePlayback();String p=r4Path(r4UploadSlot),b=p+".bak";LittleFS.remove(b);if(LittleFS.exists(p)&&!LittleFS.rename(p,b)){LittleFS.remove("/incoming.mgf");r4Reply(500,"Không tạo được bản dự phòng");return;}
+            if(!LittleFS.rename("/incoming.mgf",p)){if(LittleFS.exists(b))LittleFS.rename(b,p);LittleFS.remove("/incoming.mgf");r4Reply(500,"Không đủ bộ nhớ hoặc lỗi lưu");return;}LittleFS.remove(b);r4UploadOK=false;r4Scan();r4Reply(200,"OK");
+          },[](){HTTPUpload &u=r4Server.upload();r4TouchWeb();if(u.status==UPLOAD_FILE_START){r4UploadOK=false;r4UploadSize=0;r4UploadSlot=r4Slot();if(r4Upload)r4Upload.close();if(!r4FS||r4UploadSlot<0)return;r4ClosePlayback();LittleFS.remove("/incoming.mgf");if(LittleFS.totalBytes()-LittleFS.usedBytes()<4096)return;r4Upload=LittleFS.open("/incoming.mgf","w");r4UploadOK=(bool)r4Upload;}else if(u.status==UPLOAD_FILE_WRITE){if(r4UploadOK){if(u.currentSize>R4_MAX_FILE-r4UploadSize||r4Upload.write(u.buf,u.currentSize)!=u.currentSize)r4UploadOK=false;else r4UploadSize+=u.currentSize;}}else if(u.status==UPLOAD_FILE_END){if(r4Upload)r4Upload.close();if(!r4UploadOK)LittleFS.remove("/incoming.mgf");}else if(u.status==UPLOAD_FILE_ABORTED){if(r4Upload)r4Upload.close();r4UploadOK=false;if(r4FS)LittleFS.remove("/incoming.mgf");}});
+          r4Server.onNotFound([](){r4Reply(404,"Không tìm thấy");});
+        }
+        static bool r4Start(){
+          r4Init();if(r4Active)return true;r4ClosePlayback();
+          snprintf(r4Password,sizeof(r4Password),"%08lu",(unsigned long)(esp_random()%90000000UL+10000000UL));
+          WiFi.mode(WIFI_AP);if(!WiFi.softAP("Mochi-R4",r4Password,1,false,1)){WiFi.mode(WIFI_OFF);return false;}
+          static bool routes=false;if(!routes){r4Routes();routes=true;}r4Server.begin();r4Active=true;r4TouchWeb();return true;
+        }
+        static void r4Stop(){if(!r4Active)return;if(r4Upload)r4Upload.close();r4UploadOK=false;if(r4FS)LittleFS.remove("/incoming.mgf");r4Server.stop();WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);r4Active=false;r4ClosePlayback();}
+        static void r4Tick(){if(!r4Active)return;r4Server.handleClient();if(millis()-r4Activity>300000UL)r4Stop();}
+        // Stream one row-major, MSB-first monochrome frame at a time from flash.
+        static bool r4NextClip(bool sleep){
+          r4ClosePlayback();int choices[3],n=0;for(int i=sleep?3:0;i<(sleep?6:3);i++)if(r4Known[i])choices[n++]=i;
+          if(!n)return false;int slot=choices[esp_random()%n];if(n>1&&slot==r4LastSlot)for(int i=0;i<n;i++)if(choices[i]!=slot){slot=choices[i];break;}
+          r4Playback=LittleFS.open(r4Path(slot),"r");r4Count=r4Check(r4Playback);if(!r4Count){r4ClosePlayback();return false;}r4Playing=slot;r4LastSlot=slot;r4Index=0;r4Due=millis();r4ClipStart=r4Due;return true;
+        }
+        template<class D> static bool r4DrawCustom(D &d,bool sleep){
+          if(!r4FS||r4Active)return false;uint32_t now=millis();if(r4SleepState!=int(sleep)){r4ClosePlayback();r4SleepState=sleep;r4LastSlot=-1;}
+          if(r4Playing<0&&!r4NextClip(sleep))return false;
+          if((int32_t)(now-r4Due)>=0){
+            if(r4Index>=r4Count){if(now-r4ClipStart>=4000){if(!r4NextClip(sleep))return false;}else r4Index=0;}
+            uint8_t dur[2];if(!r4Playback.seek(8UL+1026UL*r4Index)||r4Playback.read(dur,2)!=2||r4Playback.read(r4Frame,1024)!=1024){r4ClosePlayback();return false;}
+            unsigned ms=dur[0]|(dur[1]<<8);r4Due=now+max(40UL,(unsigned long)ms*100/r4Speed);r4Index++;r4FrameOK=true;
+          }
+          if(!r4FrameOK)return false;d.drawBitmap(0,0,16,64,r4Frame);return true;
+        }
+
+        R4EOF
+        cat > src/mochi_vi.h <<'R4EOF'
+        #pragma once
+        #include <Arduino.h>
+        #include <string.h>
+        // Vietnamese bitmap subset rendered from DejaVu Sans (Bitstream Vera / DejaVu license).
+        struct R4Glyph{uint16_t code;uint8_t row[11];};
+        static const R4Glyph r4Glyphs[]={
+        {32,{0,0,0,0,0,0,0,0,0,0,0}},
+        {33,{0,0,0,2,2,2,2,0,2,0,0}},
+        {34,{0,0,0,6,6,0,0,0,0,0,0}},
+        {35,{0,0,0,12,30,14,31,14,0,0,0}},
+        {36,{0,0,0,14,14,6,28,30,14,0,0}},
+        {37,{0,0,2,11,7,31,28,26,8,0,0}},
+        {38,{0,0,4,6,2,22,25,31,22,0,0}},
+        {39,{0,0,0,3,3,0,0,0,0,0,0}},
+        {40,{0,0,6,2,2,3,2,2,6,0,0}},
+        {41,{0,0,2,2,6,6,6,2,2,0,0}},
+        {42,{0,0,0,6,6,15,0,0,0,0,0}},
+        {43,{0,0,0,4,4,30,4,4,0,0,0}},
+        {44,{0,0,0,0,0,0,0,0,3,0,0}},
+        {45,{0,0,0,0,0,0,7,0,0,0,0}},
+        {46,{0,0,0,0,0,0,0,0,2,0,0}},
+        {47,{0,0,0,6,2,2,2,3,1,0,0}},
+        {48,{0,0,12,30,19,19,19,30,12,0,0}},
+        {49,{0,0,6,14,12,12,12,14,30,0,0}},
+        {50,{0,0,12,30,24,8,4,14,30,0,0}},
+        {51,{0,0,12,30,24,12,24,30,14,0,0}},
+        {52,{0,0,8,12,14,26,31,8,8,0,0}},
+        {53,{0,0,14,14,14,24,24,30,14,0,0}},
+        {54,{0,0,12,14,2,15,19,30,12,0,0}},
+        {55,{0,0,30,30,8,12,12,4,4,0,0}},
+        {56,{0,0,12,30,26,14,27,30,14,0,0}},
+        {57,{0,0,14,30,27,30,24,14,6,0,0}},
+        {58,{0,0,0,0,2,0,0,0,2,0,0}},
+        {59,{0,0,0,0,2,0,0,0,3,0,0}},
+        {60,{0,0,0,16,12,6,12,16,0,0,0}},
+        {61,{0,0,0,0,30,0,30,0,0,0,0}},
+        {62,{0,0,0,2,14,24,14,2,0,0,0}},
+        {63,{0,0,6,14,12,6,4,0,4,0,0}},
+        {64,{0,0,12,30,19,13,30,13,3,14,0}},
+        {65,{0,0,4,12,14,10,30,17,1,0,0}},
+        {66,{0,0,14,31,27,14,27,31,14,0,0}},
+        {67,{0,0,12,30,3,3,3,30,12,0,0}},
+        {68,{0,0,6,15,27,19,19,15,6,0,0}},
+        {69,{0,0,30,30,2,30,2,30,30,0,0}},
+        {70,{0,0,14,14,2,14,2,2,2,0,0}},
+        {71,{0,0,12,30,3,25,19,30,12,0,0}},
+        {72,{0,0,0,27,27,31,27,27,0,0,0}},
+        {73,{0,0,0,3,3,3,3,3,0,0,0}},
+        {74,{0,0,0,6,6,6,6,6,6,3,0}},
+        {75,{0,0,0,11,7,6,15,27,16,0,0}},
+        {76,{0,0,2,2,2,2,2,30,30,0,0}},
+        {77,{0,0,18,27,27,31,31,23,0,0,0}},
+        {78,{0,0,2,18,22,31,27,27,16,0,0}},
+        {79,{0,0,12,30,19,17,19,30,12,0,0}},
+        {80,{0,0,14,30,26,14,2,2,2,0,0}},
+        {81,{0,0,12,30,19,17,19,30,12,0,0}},
+        {82,{0,0,6,15,27,14,11,27,0,0,0}},
+        {83,{0,0,12,30,3,14,16,30,14,0,0}},
+        {84,{0,0,30,30,4,4,4,4,0,0,0}},
+        {85,{0,0,0,19,19,19,19,30,12,0,0}},
+        {86,{0,0,1,17,27,10,14,12,4,0,0}},
+        {87,{0,0,0,21,21,31,26,26,2,0,0}},
+        {88,{0,0,0,26,14,4,14,27,16,0,0}},
+        {89,{0,0,0,26,12,4,4,4,0,0,0}},
+        {90,{0,0,31,30,8,4,2,31,31,0,0}},
+        {91,{0,2,3,3,3,3,3,3,3,2,0}},
+        {92,{0,0,1,1,3,2,2,6,6,0,0}},
+        {93,{0,2,6,6,6,6,6,6,6,2,0}},
+        {94,{0,0,4,12,26,0,0,0,0,0,0}},
+        {95,{0,0,0,0,0,0,0,0,0,30,0}},
+        {96,{0,0,2,0,0,0,0,0,0,0,0}},
+        {97,{0,0,0,0,14,24,30,31,14,0,0}},
+        {98,{0,0,2,2,14,26,18,30,14,0,0}},
+        {99,{0,0,0,0,14,3,3,14,12,0,0}},
+        {100,{0,0,24,16,30,27,27,30,14,0,0}},
+        {101,{0,0,0,0,14,27,31,14,28,0,0}},
+        {102,{0,4,6,2,7,3,2,2,0,0,0}},
+        {103,{0,0,0,0,30,27,27,30,28,14,0}},
+        {104,{0,0,2,2,14,26,18,18,2,0,0}},
+        {105,{0,0,2,0,2,3,3,3,0,0,0}},
+        {106,{0,0,2,0,6,6,6,6,6,2,0}},
+        {107,{0,0,2,2,26,14,6,10,2,0,0}},
+        {108,{0,0,3,3,3,3,3,3,0,0,0}},
+        {109,{0,0,0,0,31,31,21,21,0,0,0}},
+        {110,{0,0,0,0,14,26,18,18,2,0,0}},
+        {111,{0,0,0,0,14,27,19,30,12,0,0}},
+        {112,{0,0,0,0,14,26,18,30,14,2,0}},
+        {113,{0,0,0,0,30,27,27,30,30,16,0}},
+        {114,{0,0,0,0,14,2,2,3,0,0,0}},
+        {115,{0,0,0,0,14,3,14,14,7,0,0}},
+        {116,{0,0,0,2,7,3,2,6,6,0,0}},
+        {117,{0,0,0,0,18,27,26,30,12,0,0}},
+        {118,{0,0,0,0,17,27,14,14,4,0,0}},
+        {119,{0,0,0,0,5,31,31,26,2,0,0}},
+        {120,{0,0,0,0,26,14,12,14,0,0,0}},
+        {121,{0,0,0,0,17,26,14,12,4,6,0}},
+        {122,{0,0,0,0,15,12,0,15,15,0,0}},
+        {123,{0,8,12,4,4,6,4,4,12,8,0}},
+        {124,{0,0,2,2,2,2,2,2,2,2,0}},
+        {125,{0,2,6,4,12,28,12,4,6,2,0}},
+        {126,{0,0,0,0,0,22,24,0,0,0,0}},
+        {194,{0,4,4,14,14,10,30,17,1,0,0}},
+        {224,{0,0,6,0,14,24,30,31,14,0,0}},
+        {225,{0,0,12,0,14,24,30,31,14,0,0}},
+        {226,{0,0,14,0,14,24,30,31,14,0,0}},
+        {227,{0,0,14,0,14,24,30,31,14,0,0}},
+        {233,{0,0,12,0,14,27,31,14,28,0,0}},
+        {234,{0,0,12,0,14,27,31,14,28,0,0}},
+        {236,{0,0,2,0,2,6,6,6,0,0,0}},
+        {237,{0,0,2,0,2,3,2,3,0,0,0}},
+        {242,{0,0,6,0,14,27,19,30,12,0,0}},
+        {243,{0,0,12,0,14,27,19,30,12,0,0}},
+        {244,{0,0,12,0,14,27,19,30,12,0,0}},
+        {249,{0,0,6,0,18,27,26,30,12,0,0}},
+        {250,{0,0,12,0,18,27,26,30,12,0,0}},
+        {259,{0,0,14,4,14,24,30,31,14,0,0}},
+        {272,{0,0,6,15,19,23,19,15,6,0,0}},
+        {273,{0,0,28,28,14,11,9,15,6,0,0}},
+        {361,{0,0,14,0,18,27,26,30,12,0,0}},
+        {417,{0,0,0,0,30,11,11,15,6,0,0}},
+        {432,{0,0,0,0,26,27,11,14,6,0,0}},
+        {7841,{0,0,0,0,14,24,30,31,14,4,0}},
+        {7843,{0,12,12,0,14,24,30,31,14,0,0}},
+        {7845,{0,0,12,0,14,24,30,31,14,0,0}},
+        {7847,{0,0,12,0,14,24,30,31,14,0,0}},
+        {7849,{0,24,28,0,14,24,30,31,14,0,0}},
+        {7853,{0,0,14,0,14,24,30,31,14,4,0}},
+        {7855,{0,0,14,4,14,24,30,31,14,0,0}},
+        {7863,{0,0,14,4,14,24,30,31,14,4,0}},
+        {7867,{0,12,8,0,14,27,31,14,28,0,0}},
+        {7871,{0,0,12,0,14,11,15,14,14,0,0}},
+        {7873,{0,0,12,0,14,27,31,14,28,0,0}},
+        {7875,{0,24,12,0,14,11,15,14,14,0,0}},
+        {7877,{0,14,12,0,14,27,31,14,28,0,0}},
+        {7879,{0,0,12,0,14,27,31,14,28,12,0}},
+        {7883,{0,0,2,0,2,3,3,3,0,2,0}},
+        {7885,{0,0,0,0,14,27,19,30,12,0,0}},
+        {7887,{0,12,12,0,14,27,19,30,12,0,0}},
+        {7889,{0,0,12,0,14,11,9,15,6,0,0}},
+        {7891,{0,0,12,0,14,27,19,30,12,0,0}},
+        {7893,{0,24,20,0,14,27,19,30,12,0,0}},
+        {7897,{0,0,12,0,14,27,19,30,12,4,0}},
+        {7899,{0,0,4,0,30,11,11,15,6,0,0}},
+        {7901,{0,0,6,0,30,11,11,15,6,0,0}},
+        {7903,{0,4,4,0,30,11,11,15,6,0,0}},
+        {7907,{0,0,0,0,30,11,11,15,6,0,0}},
+        {7909,{0,0,0,0,18,27,26,30,14,0,0}},
+        {7911,{0,12,8,0,18,27,26,30,12,0,0}},
+        {7913,{0,0,4,0,26,27,11,14,6,0,0}},
+        {7915,{0,0,6,0,26,27,11,14,6,0,0}},
+        {7917,{0,4,4,0,26,27,11,14,6,0,0}},
+        {7919,{0,0,14,0,26,27,11,14,6,0,0}},
+        {7927,{0,12,12,0,17,26,14,12,4,6,0}}
+        };
+        struct R4Label{const char* from;const char* to;};
+        static const R4Label r4Labels[]={
+        {"DAT TEN","Đặt tên"},
+        {"CAI GIO","Cài giờ"},
+        {"TRANG THAI","Trạng thái"},
+        {"TRO CHOI","Trò chơi"},
+        {"KET THUC","Kết thúc"},
+        {"Gio","Giờ"},
+        {"Ten","Tên"},
+        {"Do no","Độ no"},
+        {"Vui ve","Vui vẻ"},
+        {"Ve sinh","Vệ sinh"},
+        {"Nang luong","Năng lượng"},
+        {"Giai doan","Giai đoạn"},
+        {"Tam trang","Tâm trạng"},
+        {"Tuoi","Tuổi"},
+        {">> Cai dat <<","Cài đặt"},
+        {"3. Ghi nho","3. Ghi nhớ"},
+        {"4. Hung do an","4. Hứng đồ ăn"},
+        {"5. Do vui","5. Đố vui"},
+        {"6. Lau dai","6. Lâu đài"},
+        {"7. Ran","7. Rắn"},
+        {"9. Ne xe","9. Né xe"},
+        {"10. Thoat","10. Thoát"},
+        {"TIEN HOA / EXP","Tiến hóa / EXP"},
+        {"Giu: Studio WiFi","Giữ: Studio WiFi"},
+        {"2x: EXP  Giu: Menu","2x: EXP Giữ: Menu"},
+        {"Giu 1.5s: thoat","Giữ 1.5s: thoát"},
+        {"Cham: quay lai","Chạm: quay lại"},
+        {"- SHOP -","Cửa hàng"},
+        {"Backgrounds >>","Hình nền"},
+        {"<< Exit >>","Thoát"},
+        {"<< Back >>","Quay lại"},
+        {"Effect:","Tác dụng:"},
+        {"Status:","Trạng thái:"},
+        {"Bought","Đã mua"},
+        {"None","Chưa"},
+        {"(none)","Thiếu xu"},
+        {"MAX level!","Cấp tối đa"},
+        {"SEL:Buy","Giữ: Mua"},
+        {"R:Back","Chạm: về"},
+        {"L/R:select SEL:details","Chạm chọn, giữ xem"},
+        {"L/R:select SEL:choose","Chạm chọn, giữ OK"},
+        {"L/R:select SEL:ok","Chạm chọn, giữ OK"},
+        {"L/R: change SEL: ok","Chạm chọn, giữ OK"},
+        {"L/R:letter SEL:next","Chạm chữ, giữ OK"},
+        {"1x:+ 2x:- Giu:OK","1x:+ 2x:- Giữ:OK"},
+        {"Tap:+ 2x:- Hold:OK","1x:+ 2x:- Giữ:OK"},
+        {"Tap:+ 2x:- Hold:next","1x:+ 2x:- Giữ:OK"},
+        {"SEL:confirm","Giữ: Xác nhận"},
+        {"SEL:edit L/R:scroll","Giữ: sửa, chạm: cuộn"},
+        {"SEL:enter L/R:scroll","Giữ: mở, chạm: cuộn"},
+        {"SEL:exit L/R:scroll","Giữ: về, chạm: cuộn"},
+        {"RESET GAME?","Chơi lại?"},
+        {"You will lose progress!","Mất tiến trình!"},
+        {"YES","Có"},
+        {"NO","Không"},
+        {"2x:Yes  Tap:No","2x:Có 1x:Không"},
+        {"Press to reset","Cần chăm sóc"},
+        {"VICTORY!","Chiến thắng!"},
+        {"DEFEAT!","Thất bại"},
+        {"ENEMY","Địch"},
+        {"YOU","Bạn"},
+        {"ATTACK!","Đánh!"},
+        {"Happy","Vui vẻ"},
+        {"Content","Hài lòng"},
+        {"Sad","Buồn"},
+        {"Hungry","Đói"},
+        {"Dirty","Bẩn"},
+        {"Tired","Mệt"},
+        {"Sleeping","Đang ngủ"},
+        {"Egg","Trứng"},
+        {"Baby","Thú con"},
+        {"Teen","Thiếu niên"},
+        {"Adult","Trưởng thành"},
+        {"Broom","Chổi"},
+        {"Bed","Giường"},
+        {"Toy","Đồ chơi"},
+        {"Bowl","Bát ăn"},
+        {"Deodorant","Khử mùi"},
+        {"Lucky Coin","Xu may mắn"},
+        {"First Aid","Cứu trợ"},
+        {"Meadow","Đồng cỏ"},
+        {"Empty","Trống"},
+        {"Beach","Bãi biển"},
+        {"Space","Vũ trụ"},
+        {"Winter","Mùa đông"},
+        {"House","Ngôi nhà"},
+        {"Food","Thức ăn"},
+        {"Bread","Bánh mì"},
+        {"Apple","Táo"},
+        {"Meat","Thịt"},
+        {"Cake","Bánh"},
+        {"Milk","Sữa"},
+        {"Settings","Cài đặt"},
+        {"SETTINGS","Cài đặt"},
+        {"Sound","Âm thanh"},
+        {"Brightness","Độ sáng"},
+        {"Reset game","Chơi lại"},
+        {"Back","Quay lại"},
+        {"ON","Bật"},
+        {"OFF","Tắt"},
+        {"Feed","Cho ăn"},
+        {"Play","Chơi"},
+        {"Clean","Vệ sinh"},
+        {"Sleep","Ngủ"},
+        {"Shop","Cửa hàng"},
+        {"Stats","Thống kê"},
+        {"SOUND","Âm thanh"},
+        {"BRIGHTNESS","Độ sáng"},
+        {"GAME OVER","Kết thúc"},
+        {"GAME OVER!","Kết thúc"},
+        {"SCORE","Điểm"},
+        {"Score:","Điểm:"},
+        {"Coins:","Xu:"},
+        {"Level:","Cấp:"},
+        {"Cost:","Giá:"},
+        {"Diem:","Điểm:"},
+        {"Cap ","Cấp "},
+        {"Cham soc:","Chăm sóc:"},
+        {"Ngu","Ngủ"},
+        {"1. Dodge","1. Né vật cản"},
+        {"1. Falling Eggs","1. Né trứng"},
+        {"2. Jump","2. T-Rex"},
+        {"Memory","Ghi nhớ"},
+        {"Catch food","Hứng đồ ăn"},
+        {"Exit","Thoát"},
+        {"Select game","Chọn trò chơi"},
+        {"BUY","Mua"},
+        {"Buy","Mua"},
+        {"Not enough coins!","Không đủ xu!"},
+        {"Not enough coins","Thiếu xu"},
+        {"FREE","Miễn phí"},
+        {"Free","Miễn phí"},
+        {"Pause","Tạm dừng"},
+        {"PAUSE","Tạm dừng"},
+        {"WIN!","Thắng!"},
+        {"YOU WIN!","Bạn thắng!"},
+        {"Try again","Thử lại"},
+        {"Game Over","Kết thúc"},
+        {"NEW RECORD!","Kỷ lục mới!"}
+        };
+        static const R4Label r4Prefixes[]={
+        {"Cap ","Cấp "},
+        {"Diem:","Điểm:"},
+        {"Score:","Điểm:"},
+        {"Level:","Cấp:"},
+        {"Cost:","Giá:"},
+        {"Coins:","Xu:"},
+        {"Cham soc:","Chăm sóc:"}
+        };
+        template<class D> static void r4Text(D &d,int x,int y,const char* text){
+          if(!text)return;
+          const char* v=text;char buf[100];
+          for(const auto &l:r4Labels)if(strcmp(text,l.from)==0){v=l.to;break;}
+          if(v==text)for(const auto &l:r4Prefixes){size_t n=strlen(l.from);if(strncmp(text,l.from,n)==0){snprintf(buf,sizeof(buf),"%s%s",l.to,text+n);v=buf;break;}}
+          bool utf=false;for(const unsigned char *a=(const unsigned char*)v;*a;a++)if(*a>=128){utf=true;break;}
+          if(!utf){d.drawStr(x,y,v);return;}
+          const uint8_t* a=(const uint8_t*)v;
+          while(*a&&x<128){uint16_t c=*a++;if((c&0xe0)==0xc0&&*a){c=((c&31)<<6)|(*a++&63);}else if((c&0xf0)==0xe0&&a[0]&&a[1]){c=((c&15)<<12)|((a[0]&63)<<6)|(a[1]&63);a+=2;}
+            const R4Glyph* g=nullptr;for(const auto &glyph:r4Glyphs)if(glyph.code==c){g=&glyph;break;}if(g)for(int yy=0;yy<11;yy++)for(int xx=0;xx<6;xx++)if(g->row[yy]&(1<<xx))d.drawPixel(x+xx,y-9+yy);x+=6;
+          }
+        }
+
+        R4EOF
+        python - <<'PY'
+        from pathlib import Path
+        import re
+        p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text(encoding='utf-8')
+        def swap(a,b):
+         global s
+         if s.count(a)!=1: raise ValueError('R4 anchor '+a[:100]+' ('+str(s.count(a))+')')
+         s=s.replace(a,b,1)
+        swap('#include <Preferences.h>','#include <Preferences.h>\n#include "mochi_local.h"\n#include "mochi_vi.h"')
+        swap('  loadSettings();\n  beep(523,150);','  loadSettings();\n  r4Init();\n  beep(523,150);')
+        swap('  if(snoopyKey==BTN_SELECT_PIN){snoopyFace=false;', '''  if(snoopyKey==BTN_SELECT_PIN && r3Profile){snoopyKey=0;snoopyTaps=0;beepConfirm();r4Start();return;}
+          if(snoopyKey==BTN_SELECT_PIN){snoopyFace=false;''')
+        swap('  unsigned long now=millis();\n  if(snoopyKey && now-r3KeyTime>450)', '''  unsigned long now=millis();
+          if(r4Active){
+            bool raw=digitalRead(TOUCH_PIN)==HIGH;
+            if(raw!=snoopyStable){snoopyStable=raw;snoopyStarted=now;}
+            if(raw&&now-snoopyStarted>=1500){r4Stop();snoopySuppress=true;snoopyRaw=true;snoopyKey=0;snoopyTaps=0;}
+            return;
+          }
+          if(snoopyKey && now-r3KeyTime>450)''')
+        swap('  snoopyPoll();','''  snoopyPoll();
+          if(r4Active){
+            r4Tick();
+            if(r4TestPending){r4TestPending=false;beep(440,80);beep(740,110);beep(1047,180);beep(660,80);beep(1319,220);}
+            static unsigned long webDraw=0;
+            if(millis()-webDraw>=200){webDraw=millis();display.clearBuffer();display.setFont(u8g2_font_6x10_tf);
+              display.drawStr(2,10,"MOCHI STUDIO");display.drawStr(2,23,"WiFi: Mochi-R4");
+              char pw[22];snprintf(pw,sizeof(pw),"MK: %s",r4Password);display.drawStr(2,35,pw);
+              display.drawStr(2,47,"192.168.4.1");display.drawStr(2,61,"Giu 1.5s: thoat");display.sendBuffer();}
+            delay(1);return;
+          }''')
+        swap('    snprintf(b,sizeof(b),"Cham soc: %u",(unsigned)pet.careScore);display.drawStr(2,61,b);','    display.drawStr(2,61,"Giu: Studio WiFi");')
+        swap('    static animated_faces::Player player(0);','    if((pet.isSleeping||(int32_t)(snoopyMoodUntil-millis())<=0)&&r4DrawCustom(display,pet.isSleeping)){display.sendBuffer();return;}\n    static animated_faces::Player player(0);')
+        swap('    if(mood!=lastMood||now-last>=4000){','    if(mood!=lastMood||now-last>=max(2000UL,400000UL/r4Speed)){')
+        # Expressive original synthesized effects, not Huykhong's proprietary samples.
+        swap('int16_t sample=(int16_t)(1700.0f*envelope*(sin(phase)+0.18*sin(phase*2)));', '''float t=(float)pos/max(1,samples);float vol=(float)r4Volume/100.0f;
+                        float styleSweep=r4Style==1?0.38f:(r4Style==2?0.08f:0.25f);
+                        float bend=1.0f+styleSweep*sinf(t*3.14159265f)*(n.hz>=700?1.0f:-1.0f);
+                        float wave=sinf(phase)+((r4Style==1)?0.34f:0.14f)*sinf(phase*2.0f);
+                        if(r4Style==1)wave+=0.10f*sinf(phase*3.0f);
+                        float contour=0.65f+0.35f*(1.0f-t);
+                        int16_t sample=(int16_t)(3600.0f*vol*envelope*contour*wave);''')
+        swap('phase+=6.28318530718*n.hz/rate;','phase+=6.28318530718*n.hz*bend/rate;')
+        # Prevent flush between every note from cutting off the last DMA samples.
+        s=s.replace('    i2s_zero_dma_buffer(I2S_NUM_0);\n  }\n}', '    // tx_desc_auto_clear supplies silence after the last queued samples.\n  }\n}',1)
+        # Translate draw calls only, leaving state names, save keys and buffer formats intact.
+        s=s.replace('display.drawStr(', 'r4Text(display,')
+        # Replace the original sound routines that still contain blocking waits.
+        for name,notes in {'beepConfirm':'beep(700,55);beep(1040,85);', 'beepWarning':'beep(520,90);beep(340,130);', 'beepPoop':'beep(300,50);beep(210,70);', 'beepDeath':'beep(400,140);beep(260,180);', 'beepEat':'beep(280+random(120),45);beep(540+random(200),60);beep(400,35);', 'beepGameWin':'beep(523,80);beep(784,90);beep(659,80);beep(1047,120);beep(1319,220);', 'beepJump':'beep(680,36);beep(1050,35);'}.items():
+         sig='void '+name+'() {'
+         if s.count(sig)!=1:raise ValueError('Sound anchor '+name)
+         i=s.index(sig)+len(sig);j=i;n=1
+         while n and j<len(s):
+          n+=(s[j]=='{')-(s[j]=='}');j+=1
+         if n:raise ValueError('Sound brace '+name)
+         s=s[:i]+'\n  '+notes+'\n}'+s[j:]
+
+        p.write_text(s,encoding='utf-8')
+        print('R4 Studio patch complete')
+
+        PY
+        if [ -f /usr/share/doc/fonts-dejavu-core/copyright ]; then cp /usr/share/doc/fonts-dejavu-core/copyright output/FONT-LICENSE.txt; fi
+    - name: Apply R5 polish and PCM effects
+      working-directory: meteor
+      run: |
+        set -euo pipefail
+        python - <<'PY'
+        from pathlib import Path
+        import math, random, re
+        # Generate original 8 kHz unsigned PCM effects; playback duplicates samples to 16 kHz.
+        # No third-party sound samples are bundled.
+        rng=random.Random(145)
+        patterns=[[(.12,523,784,.55),(.12,659,1047,.55),(.12,784,1319,.55),(.28,1047,1568,.65)],[(.09,450,950,.7),(.13,800,500,.55)],[(.10,380,580,.5),(.14,500,1000,.65)],[(.07,220,330,.55),(.07,300,190,.5),(.09,500,650,.5)],[(.08,700,1300,.65)],[(.13,620,240,.65),(.18,240,120,.55)],[(.12,523,523,.55),(.12,659,659,.55),(.12,784,784,.55),(.26,1047,1047,.7)],[(.18,360,260,.4),(.30,270,180,.35)],[(.12,760,920,.65),(.10,980,1320,.65),(.28,1300,1560,.65)],[(.10,250,460,.5),(.16,490,880,.6)]]
+        header=['#pragma once','#include <Arduino.h>','struct R5Sample { const uint8_t *data; unsigned len; };']
+        for idx,pat in enumerate(patterns):
+         data=[]
+         for dur,f0,f1,amp in pat:
+          count=int(dur*8000);phase=0.
+          for i in range(count):
+           t=i/max(1,count-1);phase+=2*math.pi*(f0+(f1-f0)*t)/8000
+           env=min(1,i/50,(count-i)/100)*(1-.30*t)
+           sig=.72*math.sin(phase)+.19*math.sin(2*phase)+.07*math.sin(3*phase)
+           if idx in (3,7):sig=.64*sig+.20*rng.uniform(-1,1)
+           data.append(max(0,min(255,round(128+110*amp*env*sig))))
+          data.extend([128]*80)
+         header.append(f'static const uint8_t r5pcm{idx}[] PROGMEM = {{'+','.join(map(str,data))+'};')
+        header.append('static const R5Sample r5Samples[] = {'+','.join('{r5pcm%d,sizeof(r5pcm%d)}'%(i,i) for i in range(len(patterns)))+'};')
+        Path('src/mochi_pcm.h').write_text('\n'.join(header)+'\n')
+
+        def replace(s,a,b):
+         if s.count(a)!=1: raise SystemExit('R5 anchor '+repr(a[:120])+' count '+str(s.count(a)))
+         return s.replace(a,b,1)
+        # Extend existing web studio with settings for each clip and rotation duration.
+        p=Path('src/mochi_local.h');s=p.read_text()
+        s=replace(s,'static uint16_t r4Speed=100;','static uint16_t r4Speed=100;\nstatic uint16_t r5Speeds[6]={100,100,100,100,100,100};\nstatic uint8_t r5Seconds=5,r5Order=0,r5Sound=0;')
+        s=replace(s,'r4Style=constrain(p.getUChar("style",0),0,2);p.end();','r4Style=constrain(p.getUChar("style",0),0,2);for(int i=0;i<6;i++){char k[8];snprintf(k,sizeof(k),"sp%d",i);r5Speeds[i]=constrain(p.getUShort(k,100),25,200);}r5Seconds=constrain(p.getUChar("rotate",5),2,30);r5Order=constrain(p.getUChar("order",0),0,1);p.end();')
+        s=replace(s,'j+="]}";r4Server.send(200,"application/json",j);','j+="],\\"speeds\\":[";for(int i=0;i<6;i++){if(i)j+=",";j+=String(r5Speeds[i]);}j+="],\\"seconds\\":"+String(r5Seconds)+",\\"order\\":"+String(r5Order)+"}";r4Server.send(200,"application/json",j);')
+        s=replace(s,'  r4Server.on("/api/test",HTTP_POST,','''  r4Server.on("/api/clip",HTTP_POST,[](){int i=r4Slot(),v,t,o;if(i<0||!r4ReadNumber("speed",25,200,v)||!r4ReadNumber("seconds",2,30,t)||!r4ReadNumber("order",0,1,o)){r4Reply(400,"Thông số không hợp lệ");return;}Preferences p;if(!p.begin("mochi4",false)){r4Reply(500,"Không lưu được");return;}char k[8];snprintf(k,sizeof(k),"sp%d",i);bool ok=p.putUShort(k,v)==2;ok=(p.putUChar("rotate",t)==1)&&ok;ok=(p.putUChar("order",o)==1)&&ok;p.end();if(!ok){r4Reply(500,"Lỗi ghi bộ nhớ");return;}r5Speeds[i]=v;r5Seconds=t;r5Order=o;r4Reply(200,"OK");});
+          r4Server.on("/api/test",HTTP_POST,''')
+        s=replace(s,'r4Volume=b;r4Style=c;r4TestPending=true;','int e=0;if(r4Server.hasArg("effect")&&!r4ReadNumber("effect",0,9,e)){r4Reply(400,"Hiệu ứng không hợp lệ");return;}r5Sound=e;r4Volume=b;r4Style=c;r4TestPending=true;')
+        s=replace(s,'int slot=choices[esp_random()%n];if(n>1&&slot==r4LastSlot)for(int i=0;i<n;i++)if(choices[i]!=slot){slot=choices[i];break;}','int slot=choices[esp_random()%n];if(r5Order){slot=choices[0];for(int i=0;i<n;i++)if(choices[i]>r4LastSlot){slot=choices[i];break;}}else if(n>1&&slot==r4LastSlot){for(int i=0;i<n;i++)if(choices[i]==slot){slot=choices[(i+1+esp_random()%(n-1))%n];break;}}')
+        s=replace(s,'now-r4ClipStart>=4000','now-r4ClipStart>=1000UL*r5Seconds')
+        s=replace(s,'max(40UL,(unsigned long)ms*100/r4Speed)','max(40UL,(unsigned long)ms*10000UL/(r4Speed*r5Speeds[r4Playing]))')
+        s=replace(s,'WiFi.softAP("Mochi-R4"','WiFi.softAP("Mochi-R5"')
+        p.write_text(s)
+        p=Path('src/mochi_page.h');s=p.read_text()
+        s=replace(s,'<button id="save">Lưu cài đặt</button>','''<label>GIF đang chọn: tốc độ riêng <span id="clipText">1.00×</span></label><input type="range" id="clipSpeed" min="25" max="200" step="5" value="100"><label>Thời gian mỗi cảnh tối thiểu (giây)</label><input type="number" id="seconds" min="2" max="30" value="5"><label>Thứ tự luân phiên</label><select id="order"><option value="0">Ngẫu nhiên, không lặp liên tiếp</option><option value="1">Tuần tự</option></select><button id="clipSave">Lưu tốc độ GIF và luân phiên</button><label>Hiệu ứng thử</label><select id="effect"><option value="0">Mở màn</option><option value="1">Vuốt ve</option><option value="2">Xác nhận</option><option value="3">Ăn uống</option><option value="4">Nhảy</option><option value="5">Thua game</option><option value="6">Thắng game</option><option value="7">Ngủ</option><option value="8">Tiến hóa</option><option value="9">Thức dậy</option></select><button id="save">Lưu cài đặt chung</button>''')
+        s=replace(s,'let frames=[],timer=0,gen=0,busy=false;','let frames=[],timer=0,gen=0,busy=false,clipSpeeds=[100,100,100,100,100,100];')
+        s=replace(s,'f.delay*100/+$(`speed`).value' if 'f.delay*100/+$(`speed`).value' in s else "f.delay*100/+$('speed').value","f.delay*10000/(+$('speed').value*+$('clipSpeed').value)")
+        s=replace(s,"$('style').value=d.style;labels();","$('style').value=d.style;clipSpeeds=d.speeds;$('seconds').value=d.seconds;$('order').value=d.order;loadClip();labels();")
+        s=replace(s,"$('speed').oninput=labels;","""function loadClip(){$('clipSpeed').value=clipSpeeds[+$('slot').value];$('clipText').textContent=(+$('clipSpeed').value/100).toFixed(2)+'×'}$('slot').onchange=loadClip;$('clipSpeed').oninput=()=>{$('clipText').textContent=(+$('clipSpeed').value/100).toFixed(2)+'×'};$('clipSave').onclick=async()=>{try{await post('/api/clip',{slot:$('slot').value,speed:$('clipSpeed').value,seconds:$('seconds').value,order:$('order').value});await refresh();say('Đã lưu cấu hình GIF.')}catch(e){say(e.message)}};$('speed').oninput=labels;""")
+        s=replace(s,"post('/api/test',{volume:$('volume').value,style:$('style').value})","post('/api/test',{volume:$('volume').value,style:$('style').value,effect:$('effect').value})")
+        p.write_text(s)
+        # Firmware: play queued PCM effects without blocking the main loop.
+        p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text()
+        s=replace(s,'#include "mochi_vi.h"','#include "mochi_vi.h"\n#include "mochi_pcm.h"')
+        s=replace(s,'    const int rate = 16000;','''    if(n.hz<0){
+              unsigned id=(unsigned)(-n.hz-1);if(id>=sizeof(r5Samples)/sizeof(r5Samples[0]))continue;
+              const R5Sample &a=r5Samples[id];
+              for(unsigned off=0;off<a.len;off+=64){
+                if(!settings.soundEnabled)break;
+                unsigned count=min(64U,a.len-off);
+                for(unsigned i=0;i<count;i++){
+                  int16_t v=(int16_t)(((int)pgm_read_byte(a.data+off+i)-128)*70*(int)r4Volume/100);
+                  frames[i*4]=v;frames[i*4+1]=v;frames[i*4+2]=v;frames[i*4+3]=v;
+                }
+                size_t written=0;if(i2s_write(I2S_NUM_0,frames,count*4*sizeof(int16_t),&written,pdMS_TO_TICKS(100))!=ESP_OK)break;
+              }
+              continue;
+            }
+            const int rate = 16000;''')
+        s=replace(s,'void beep(int freq,int dur) {','''static void r5Effect(uint8_t id){
+          if(!settings.soundEnabled||!noteQueue||id>=10)return;
+          SnoopyNote n={-1-(int)id,1};xQueueSend(noteQueue,&n,0);
+        }
+        void beep(int freq,int dur) {''')
+        s=replace(s,'beep(523,150);beep(659,150);beep(784,150);beep(1047,300);beep(784,100);beep(1319,350);','r5Effect(0);')
+        s=replace(s,'beep(440,80);beep(740,110);beep(1047,180);beep(660,80);beep(1319,220);','r5Effect(r5Sound);')
+        s=replace(s,'"WiFi: Mochi-R4"','"WiFi: Mochi-R5"')
+        for name,idx in [('beepConfirm',2),('beepEat',3),('beepJump',4),('beepHit',5),('beepGameWin',6),('beepEvolution',8)]:
+         pattern=r'(void '+name+r'\(\) \{)[^{}]*(\})'
+         s,n=re.subn(pattern,lambda m:m.group(1)+'\n  r5Effect('+str(idx)+');\n'+m.group(2),s)
+         if n!=1:raise SystemExit('R5 sound '+name+' '+str(n))
+        s=replace(s,'beep(650+random(250),75);beep(980+random(300),130);','r5Effect(random(2)?1:9);')
+        # Fix game result to wait for explicit replay or the global long hold. Record high scores.
+        s=replace(s,'static bool r3Ended=false;','''static bool r3Ended=false;
+        static unsigned r5Best[2]={0,0};
+        static bool r5Record=false;
+        static void r5ReadRecords(){Preferences p;if(p.begin("mochi5",true)){r5Best[0]=p.getUInt("bird",0);r5Best[1]=p.getUInt("car",0);p.end();}}
+        static void r5SaveRecord(){if(r3Game<1||r3Game>2||r3Score<0)return;unsigned &best=r5Best[r3Game-1];r5Record=(unsigned)r3Score>best;if(r5Record){best=(unsigned)r3Score;Preferences p;if(p.begin("mochi5",false)){p.putUInt(r3Game==1?"bird":"car",best);p.end();}}}''')
+        s=replace(s,'r3Game=mode;r3Tap=false;r3Ended=false;','r3Game=mode;r3Tap=false;r3Ended=false;r5Record=false;')
+        s=replace(s,'if(r3Ended){if(r3Tap||now-r3Result>=1800){r3Game=0;r3Tap=false;}return;}','if(r3Ended){if(r3Tap){r3Tap=false;if(now-r3Result>=350)r3Start(r3Game);}return;}')
+        s=replace(s,'r3Ended=true;r3Result=now;unsigned reward=','r3Ended=true;r3Result=now;r5SaveRecord();unsigned reward=')
+        s=replace(s,'r4Text(display,2,62,"Cham: quay lai");','r4Text(display,2,52,"Chạm: chơi lại");r4Text(display,2,63,"Giữ: về chính");')
+        s=replace(s,'r4Text(display,14,15,"KET THUC");','r4Text(display,14,15,r5Record?"Kỷ lục mới!":"KET THUC");')
+        s=replace(s,'r4Init();\n  r5Effect(0);','r4Init();\n  r5ReadRecords();\n  r5Effect(0);')
+        s=replace(s,'r4Text(display,14,30,b);','''snprintf(b,sizeof(b),"%d | KL %u",r3Score,r5Best[r3Game-1]);r4Text(display,14,30,b);''')
+        s=replace(s,'  snoopyPoll();\n  if(r4Active){','''  snoopyPoll();
+          static int r5SleepLast=-1;
+          int sleeping=pet.isSleeping?1:0;
+          if(r5SleepLast!=-1 && sleeping!=r5SleepLast)r5Effect(sleeping?7:9);
+          r5SleepLast=sleeping;
+          static unsigned r5LevelLast=0;
+          unsigned levelNow=1+r3XP/100;
+          if(r5LevelLast && levelNow>r5LevelLast){r5Effect(8);petSave();}
+          r5LevelLast=levelNow;
+          if(r4Active){''')
+        # Add missing dynamic prefixes and fix profile's clipped long labels.
+        s=replace(s,'"Cap %lu | %u xu"','"Cấp %lu | %u xu"')
+        s=replace(s,'"Giu: Studio WiFi"','"Giữ: mở Studio"')
+        # Source may have late declarations; explicitly declare new routines before uses.
+        s=replace(s,'#include "mochi_pcm.h"','#include "mochi_pcm.h"\nstatic void r5Effect(uint8_t id);\nstatic void r5ReadRecords();')
+        p.write_text(s)
+        p=Path('src/mochi_vi.h');s=p.read_text();s=replace(s,'{"Cham soc:","Chăm sóc:"}\n};','{"Cham soc:","Chăm sóc:"},\n{"Age:","Tuổi:"},\n{"Hunger:","Độ no:"},\n{"Happiness:","Vui:"},\n{"Hygiene:","Sạch:"},\n{"Energy:","Năng lượng:"},\n{"Name:","Tên:"},\n{"Time:","Giờ:"},\n{"Best:","Kỷ lục:"},\n{"High score:","Kỷ lục:"}\n};');p.write_text(s)
+        print('R5: per-clip settings, original PCM effects, game replay, saved records, additional Vietnamese labels')
+        PY
     - name: Build and check size
       working-directory: meteor
       run: python -m platformio run -e esp32-c3-devkitm-1
@@ -264,17 +1098,31 @@ jobs:
         set -euo pipefail
         B=.pio/build/esp32-c3-devkitm-1
         mkdir -p output
-        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-Meteor-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Mochi-R5-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        cp "$B/firmware.bin" output/Mochi-R5-update.bin
         cp LICENSE output/
         git rev-parse HEAD > output/UPSTREAM-COMMIT.txt
         sha256sum output/*.bin > output/SHA256SUMS.txt
 
-        cp src/MeteorVirtualPetESP.ino src/snoopy_frames.h platformio.ini output/
+        cp src/MeteorVirtualPetESP.ino src/mochi_*.h platformio.ini output/
         python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-Meteor-Plus
-        path: meteor/output/
+        name: Mochi-R5-Studio
+        path: |
+          meteor/output/Mochi-R5-full.bin
+          meteor/output/*LICENSE*
+          meteor/output/*NOTICE*
+          meteor/output/*COMMIT*
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      with:
+        name: Mochi-R5-Update-Only
+        path: |
+          meteor/output/Mochi-R5-update.bin
+          meteor/output/*LICENSE*
+          meteor/output/*NOTICE*
+          meteor/output/*COMMIT*
         if-no-files-found: error
 'on':
 - workflow_dispatch
