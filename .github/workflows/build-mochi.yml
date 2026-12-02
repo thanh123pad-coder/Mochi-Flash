@@ -299,8 +299,7 @@ jobs:
         }''')
         swap('void petReset() {','void petReset() {\n  r3XP=0;')
         swap('preferences.putBytes("data", &pet, sizeof(pet));','preferences.putBytes("data", &pet, sizeof(pet));\n  preferences.putUInt("r3xp",r3XP);')
-                s,n=re.subn(r'(?m)(^[ \t]*PetState[ \t]+loaded\s*;\s*preferences\.getBytes\(\s*"data"\s*,\s*&loaded\s*,\s*sizeof\(\s*loaded\s*\)\s*\)\s*;)',r'\1\n  r3XP=min(4900UL,(unsigned long)preferences.getUInt("r3xp",0));',s)
-        if n!=1: raise ValueError('R3: petLoad XP anchor count='+str(n))
+        s,n=re.subn(r'(\bPetState\s+loaded\s*;\s*preferences\.getBytes\(\s*"data"\s*,\s*&loaded\s*,\s*sizeof\(\s*loaded\s*\)\s*\)\s*;)',r'\1\n  r3XP=min(4900UL,(unsigned long)preferences.getUInt("r3xp",0));',s); assert n==1, f'R3 petLoad anchor count: {n}'
         swap('pet.isAlive = false;\n      currentMenu = MENU_DEAD;\n      beepDeath();','r3Care();\n      petSave();')
         swap('  initMeadow();\n\n  // Check if setup is needed','  if(!pet.isAlive||!pet.hunger||!pet.happiness||!pet.hygiene){r3Care();petSave();}\n  initMeadow();\n\n  // Check if setup is needed')
         # Remove dangerous automatic reset branch entirely.
