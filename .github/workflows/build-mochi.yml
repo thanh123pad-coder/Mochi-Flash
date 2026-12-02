@@ -2089,7 +2089,7 @@ jobs:
          (d/'display_helpers.h').write_text('#pragma once\ninline void rotateBuffer180() {}\n')
         for rel,expected in manifest.items():
          assert hashlib.sha256((port/rel).read_bytes()).hexdigest()==expected,rel
-        Path('src/qbit_adapter.h').write_text('#pragma once\n#include "qbit_games/flappy_bird/flappy_bird.h"\n#include "qbit_games/car_avoidance/car_avoidance.h"\n#include "qbit_games/trex_runner/trex_runner.h"\n\n// The upstream game modules use these three getters; Snoopy owns NVS.\nuint32_t getFlappyHighScore(){return r7Best[0];}\nuint32_t getCarHighScore(){return r7Best[1];}\nuint32_t getTrexHighScore(){return r7Best[2];}\nstatic bool qbitPressSeen=false;\nstatic unsigned long qbitDrawAt=0;\nstatic void qbitEnter(unsigned long now){\n  r7Phase=1;r7Since=now;r7Ready=false;qbitPressSeen=false;qbitPlaying=true;\n  r3Tap=false;r3Score=0;qbitDrawAt=now;\n  display.setDrawColor(1);\n  if(r3Game==1){flappyEnter();flappyDrawFrame(now);}\n  else if(r3Game==2){carAvoidanceEnter();carAvoidanceDrawFrame(now);}\n  else {trexRunnerEnter();trexRunnerDrawFrame(now);}\n  beepConfirm();\n}\nstatic void qbitFrame(unsigned long now){\n  if(r7Phase!=1){\n    if(r7Phase==0&&!r7Draw)qbitPressSeen=false;\n    // Require a fresh press/release; holding the selection key never starts a run.\n    if(!snoopyStable)r7Ready=true;\n    const bool canStart=r7Phase==0||(now-r7Since>=1500);\n    if(r3Tap&&r7Ready&&canStart)qbitPressSeen=true;\n    r3Tap=false;\n    if(qbitPressSeen&&!snoopyStable){qbitEnter(now);return;}\n    if(r7Phase==2)return; // native QBIT result stays until retry or exit\n    if(r7Draw&&now-r7Draw<60)return;\n    r7Draw=now;display.clearBuffer();display.setDrawColor(1);display.setFont(u8g2_font_6x10_tf);\n    r4Text(display,2,11,r7Names[r3Game-1]);display.drawHLine(0,14,128);\n    r4Text(display,2,27,r7Hints[r3Game-1]);\n    if(r3Game==3)r4Text(display,2,39,"Thả: nhảy");\n    r4Text(display,2,51,"Chạm: bắt đầu");r4Text(display,2,63,"Giữ 1,5s: thoát");display.sendBuffer();return;\n  }\n  // Consume the debounced down event and dispatch the original game\'s gestures.\n  // A touch-up is derived from the stable level; there is no multi-tap timeout.\n  if(r3Tap){\n    r3Tap=false;qbitPressSeen=true;\n    if(r3Game==3&&trexRunnerOnGesture(TrexRunnerGestureType::TouchDown)==TrexRunnerAction::Duck)trexRunnerApplyDuck();\n    if(r3Game==2&&carAvoidanceOnGesture(CarGestureType::TouchDown)==CarAction::ChangeLane){carAvoidanceApplyChangeLane();beep(700,25);}\n  }\n  if(qbitPressSeen&&!snoopyStable){\n    qbitPressSeen=false;\n    if(r3Game==3){trexRunnerApplyRelease();if(trexRunnerOnGesture(TrexRunnerGestureType::TouchUp)==TrexRunnerAction::Jump){trexRunnerApplyJump();beepJump();}}\n    else if(r3Game==1&&flappyOnGesture(FlappyGestureType::TouchUp)==FlappyAction::Flap){flappyApplyFlap();beep(850,28);}\n  }\n  // Draw at most 40 FPS on the shared OLED. Each original module owns its\n  // physics tick interval, collision, random generator, sprites and scoring.\n  if(now-qbitDrawAt>=25){\n    qbitDrawAt=now;\n    if(r3Game==1)flappyDrawFrame(now);\n    else if(r3Game==2)carAvoidanceDrawFrame(now);\n    else trexRunnerDrawFrame(now);\n  }\n  bool over=false;uint32_t score=0;\n  if(r3Game==1){over=flappyTick(now);score=flappyGetScore();}\n  else if(r3Game==2){over=carAvoidanceTick(now);score=carAvoidanceGetScore();}\n  else {over=trexRunnerTick(now);score=trexRunnerGetScore();}\n  min(score,(uint32_t)1000000000U);\n  if(over){\n    qbitPlaying=false;qbitPressSeen=false;\n    r7End(now); // update native high-score getter and save Pet rewards once\n    if(snoopyStable)snoopySuppress=true;\n    display.setDrawColor(1);\n    if(r3Game==1)flappyDrawGameOver();\n    else if(r3Game==2)carAvoidanceDrawGameOver();\n    else trexRunnerDrawGameOver();\n  }\n}\n',encoding='utf-8')
+        Path('src/qbit_adapter.h').write_text('#pragma once\n#include "qbit_games/flappy_bird/flappy_bird.h"\n#include "qbit_games/car_avoidance/car_avoidance.h"\n#include "qbit_games/trex_runner/trex_runner.h"\n\n// The upstream game modules use these three getters; Snoopy owns NVS.\nuint32_t getFlappyHighScore(){return r7Best[0];}\nuint32_t getCarHighScore(){return r7Best[1];}\nuint32_t getTrexHighScore(){return r7Best[2];}\nstatic bool qbitPressSeen=false;\nstatic unsigned long qbitDrawAt=0;\nstatic void qbitEnter(unsigned long now){\n  r7Phase=1;r7Since=now;r7Ready=false;qbitPressSeen=false;qbitPlaying=true;\n  r3Tap=false;r3Score=0;qbitDrawAt=now;\n  display.setDrawColor(1);\n  if(r3Game==1){flappyEnter();flappyDrawFrame(now);}\n  else if(r3Game==2){carAvoidanceEnter();carAvoidanceDrawFrame(now);}\n  else {trexRunnerEnter();trexRunnerDrawFrame(now);}\n  beepConfirm();\n}\nstatic void qbitFrame(unsigned long now){\n  if(r7Phase!=1){\n    if(r7Phase==0&&!r7Draw)qbitPressSeen=false;\n    // Require a fresh press/release; holding the selection key never starts a run.\n    if(!snoopyStable)r7Ready=true;\n    const bool canStart=r7Phase==0||(now-r7Since>=1500);\n    if(r3Tap&&r7Ready&&canStart)qbitPressSeen=true;\n    r3Tap=false;\n    if(qbitPressSeen&&!snoopyStable){qbitEnter(now);return;}\n    if(r7Phase==2)return; // native QBIT result stays until retry or exit\n    if(r7Draw&&now-r7Draw<60)return;\n    r7Draw=now;display.clearBuffer();display.setDrawColor(1);display.setFont(u8g2_font_6x10_tf);\n    r4Text(display,2,11,r7Names[r3Game-1]);display.drawHLine(0,14,128);\n    r4Text(display,2,27,r7Hints[r3Game-1]);\n    if(r3Game==3)r4Text(display,2,39,"Thả: nhảy");\n    r4Text(display,2,51,"Chạm: bắt đầu");r4Text(display,2,63,"Giữ 1,5s: thoát");display.sendBuffer();return;\n  }\n  // Consume the debounced down event and dispatch the original game\'s gestures.\n  // A touch-up is derived from the stable level; there is no multi-tap timeout.\n  if(r3Tap){\n    r3Tap=false;qbitPressSeen=true;\n    if(r3Game==3&&trexRunnerOnGesture(TrexRunnerGestureType::TouchDown)==TrexRunnerAction::Duck)trexRunnerApplyDuck();\n    if(r3Game==2&&carAvoidanceOnGesture(CarGestureType::TouchDown)==CarAction::ChangeLane){carAvoidanceApplyChangeLane();beep(700,25);}\n  }\n  if(qbitPressSeen&&!snoopyStable){\n    qbitPressSeen=false;\n    if(r3Game==3){trexRunnerApplyRelease();if(trexRunnerOnGesture(TrexRunnerGestureType::TouchUp)==TrexRunnerAction::Jump){trexRunnerApplyJump();beepJump();}}\n    else if(r3Game==1&&flappyOnGesture(FlappyGestureType::TouchUp)==FlappyAction::Flap){flappyApplyFlap();beep(850,28);}\n  }\n  // Draw at most 40 FPS on the shared OLED. Each original module owns its\n  // physics tick interval, collision, random generator, sprites and scoring.\n  if(now-qbitDrawAt>=25){\n    qbitDrawAt=now;\n    if(r3Game==1)flappyDrawFrame(now);\n    else if(r3Game==2)carAvoidanceDrawFrame(now);\n    else trexRunnerDrawFrame(now);\n  }\n  bool over=false;uint32_t score=0;\n  if(r3Game==1){over=flappyTick(now);score=flappyGetScore();}\n  else if(r3Game==2){over=carAvoidanceTick(now);score=carAvoidanceGetScore();}\n  else {over=trexRunnerTick(now);score=trexRunnerGetScore();}\n  r3Score=(int)min(score,(uint32_t)1000000000U);\n  if(over){\n    qbitPlaying=false;qbitPressSeen=false;\n    r7End(now); // update native high-score getter and save Pet rewards once\n    if(snoopyStable)snoopySuppress=true;\n    display.setDrawColor(1);\n    if(r3Game==1)flappyDrawGameOver();\n    else if(r3Game==2)carAvoidanceDrawGameOver();\n    else trexRunnerDrawGameOver();\n  }\n}\n',encoding='utf-8')
         p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text(encoding='utf-8')
         def one(a,b):
          global s
@@ -2129,6 +2129,24 @@ jobs:
         ' 'QBIT by SeanChangX; original games and assets, CC BY-NC-SA 4.0.' 'Source: https://github.com/SeanChangX/QBIT' 'Revision: 86be48beaea7805c1e44a38963184c371d2c65f2' 'Adaptation: shared OLED orientation, touch event adapter, NVS scores and Snoopy rewards. No changes to the three original game modules or assets.' 'T-Rex assets: AlexIII/t-rex-duino (MIT), as attributed by QBIT.' 'Noncommercial use only; comply with attribution and share-alike obligations.' > qbit-attribution/QBIT-NOTICE.txt
         # Keep the asset author's original MIT notice with the distribution.
         curl --fail --silent --show-error --location --retry 2 https://raw.githubusercontent.com/AlexIII/t-rex-duino/master/LICENSE -o qbit-attribution/TREX-ASSETS-LICENSE.txt || curl --fail --silent --show-error --location --retry 2 https://raw.githubusercontent.com/AlexIII/t-rex-duino/main/LICENSE -o qbit-attribution/TREX-ASSETS-LICENSE.txt || { echo "::warning::T-Rex upstream MIT notice fetch failed; verify notice before redistribution"; }
+    - name: Configure 4MB single-app flash layout
+      working-directory: meteor
+      run: |
+        set -euo pipefail
+        cat > snoopy_partitions.csv <<'CSV'
+        # Name, Type, SubType, Offset, Size, Flags
+        nvs,data,nvs,0x9000,0x5000,
+        otadata,data,ota,0xe000,0x2000,
+        factory,app,factory,0x10000,0x280000,
+        spiffs,data,spiffs,0x290000,0x160000,
+        coredump,data,coredump,0x3f0000,0x10000,
+        CSV
+        cat >> platformio.ini <<'INI'
+        board_build.partitions = snoopy_partitions.csv
+        board_build.app_partition_name = factory
+        board_upload.maximum_size = 2621440
+        INI
+        cat snoopy_partitions.csv
     - name: Build and check size
       working-directory: meteor
       run: |-
@@ -2145,8 +2163,27 @@ jobs:
         set -euo pipefail
         B=.pio/build/esp32-c3-devkitm-1
         mkdir -p output
-        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
-        cp "$B/firmware.bin" output/Snoopy-R11.2-update.bin
+        python - <<'CHECK_PARTITIONS'
+        import struct
+        from pathlib import Path
+        b=Path('.pio/build/esp32-c3-devkitm-1')
+        table=(b/'partitions.bin').read_bytes()
+        entries={}
+        for pos in range(0,len(table)-31,32):
+          magic,typ,sub,offset,size,label,flags=struct.unpack_from('<HBBII16sI',table,pos)
+          if magic!=0x50AA: break
+          entries[label.split(b'\0')[0].decode()]=(typ,sub,offset,size)
+        assert entries['factory']==(0,0,0x10000,0x280000),entries
+        assert entries['nvs']==(1,2,0x9000,0x5000),entries
+        assert entries['spiffs']==(1,0x82,0x290000,0x160000),entries
+        assert (b/'firmware.bin').stat().st_size<=0x280000,'Application does not fit'
+        print('Verified generated partition table and application size:',entries)
+        CHECK_PARTITIONS
+        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-4MB-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        cp "$B/firmware.bin" output/Snoopy-R11.2-app-0x10000.bin
+        cp "$B/partitions.bin" output/Snoopy-R11.2-partitions-0x8000.bin
+        cp snoopy_partitions.csv output/
+        printf '%s\n' 'FULL: flash full.bin at 0x0; may overwrite NVS/settings. Back up first.' 'MIGRATION: only from standard default.csv layout; flash BOTH partitions-0x8000.bin and app-0x10000.bin at their indicated offsets, no erase-all. Back up first.' 'No OTA slot; subsequent updates use USB.' > output/FLASH-README.txt
         cp LICENSE output/
         cp qbit-attribution/* output/
         cp src/qbit_adapter.h output/
@@ -2158,18 +2195,21 @@ jobs:
         python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Studio
+        name: Snoopy-R11.2-4MB-Full
         path: |
-          meteor/output/Snoopy-R11.2-full.bin
+          meteor/output/Snoopy-R11.2-4MB-full.bin
+          meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
           meteor/output/*COMMIT*
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Update-Only
+        name: Snoopy-R11.2-4MB-Migration-TWO-FILES
         path: |
-          meteor/output/Snoopy-R11.2-update.bin
+          meteor/output/Snoopy-R11.2-app-0x10000.bin
+          meteor/output/Snoopy-R11.2-partitions-0x8000.bin
+          meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
           meteor/output/*COMMIT*
@@ -2181,6 +2221,7 @@ jobs:
         path: |
           meteor/src/
           meteor/platformio.ini
+          meteor/snoopy_partitions.csv
           meteor/LICENSE
           meteor/qbit-attribution/
         if-no-files-found: error
@@ -2193,6 +2234,7 @@ jobs:
           meteor/build.log
           meteor/src/
           meteor/platformio.ini
+          meteor/snoopy_partitions.csv
         if-no-files-found: ignore
         retention-days: 3
 'on':
