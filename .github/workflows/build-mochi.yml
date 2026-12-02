@@ -1,4 +1,4 @@
-name: Build Mochi R8 GIF and Audio
+name: Build Mochi R10 Studio Library
 permissions:
   contents: read
 jobs:
@@ -1337,6 +1337,176 @@ jobs:
         p.write_text(s,encoding='utf-8')
         print('R7: 5 single-touch games, guides, fixed step physics, scores and safe rewards')
         PY
+    - name: R9 fix Studio sync and custom audio
+      working-directory: meteor
+      run: |
+        python - <<'PY'
+        from pathlib import Path
+        import re
+
+        def one(s,a,b):
+            n=s.count(a)
+            if n!=1: raise ValueError('R9 anchor '+repr(a[:110])+' count '+str(n))
+            return s.replace(a,b,1)
+
+        p=Path('src/mochi_local.h');s=p.read_text(encoding='utf-8')
+        s=one(s,'static uint16_t r4Speed=100;','''static uint16_t r4Speed=100;
+        static int r9Preview=-1;
+        static bool r9AudioReady=false,r9SoundOn=true;
+        static int r9SoundRequested=-1;
+        static bool r9AudioUploadOK=false;
+        static File r9AudioUpload;
+        static size_t r9AudioBytes=0;
+        static const size_t R9_AUDIO_MAX=32000;
+        static bool r9CustomPending=false;
+        static size_t r9CustomSize(){if(!r4FS)return 0;File f=LittleFS.open("/custom.pcm","r");size_t n=f?f.size():0;return n<=R9_AUDIO_MAX?n:0;}''')
+        s=one(s,'LittleFS.remove("/incoming.mgf");r4Scan();','''LittleFS.remove("/incoming.mgf");
+          if(!LittleFS.exists("/custom.pcm")&&LittleFS.exists("/custom.bak"))LittleFS.rename("/custom.bak","/custom.pcm");
+          else if(LittleFS.exists("/custom.bak"))LittleFS.remove("/custom.bak");
+          LittleFS.remove("/custom.tmp");r4Scan();''')
+        s=one(s,'static void r4ConfigSave(){Preferences p;if(p.begin("mochi4",false)){p.putUShort("speed",r4Speed);p.putUChar("volume",r4Volume);p.putUChar("style",r4Style);p.end();}}','''static bool r4ConfigSave(int a,int b,int c){Preferences p;if(!p.begin("mochi4",false))return false;
+          bool ok=p.putUShort("speed",a)==2;ok=(p.putUChar("volume",b)==1)&&ok;ok=(p.putUChar("style",c)==1)&&ok;
+          ok=ok&&p.getUShort("speed",0)==a&&p.getUChar("volume",255)==b&&p.getUChar("style",255)==c;p.end();return ok;}''')
+        s=one(s,'r4Speed=a;r4Volume=b;r4Style=c;r4ConfigSave();r4Reply(200,"OK");','''if(!r4ConfigSave(a,b,c)){r4Reply(500,"Không ghi được cài đặt vào flash");return;}r4Speed=a;r4Volume=b;r4Style=c;r4Due=millis();r4Reply(200,"OK");''')
+        s=one(s,'r5Speeds[i]=v;r5Seconds=t;r5Order=o;r4Reply(200,"OK");','r5Speeds[i]=v;r5Seconds=t;r5Order=o;r4Due=millis();r4Reply(200,"OK");')
+        s=one(s,'r5Sound=e;r4Volume=b;r4Style=c;r4TestPending=true;','''if(!r9AudioReady){r4Reply(503,"I2S chưa khởi tạo thành công");return;}if(b==0){r4Reply(400,"Âm lượng đang bằng 0");return;}r5Sound=e;r4Volume=b;r4Style=c;r4TestPending=true;''')
+        s=one(s,'j+=",\\\"speed\\\":"+String(r4Speed)', 'j+=",\\\"audioReady\\\":";j+=r9AudioReady?"true":"false";j+=",\\\"soundOn\\\":";j+=r9SoundOn?"true":"false";j+=",\\\"customBytes\\\":"+String(r9CustomSize())+",\\\"preview\\\":"+String(r9Preview)+",\\\"speed\\\":"+String(r4Speed)')
+        s=one(s,'LittleFS.remove(b);r4UploadOK=false;r4Scan();r4Reply(200,"OK");','''LittleFS.remove(b);r4UploadOK=false;r4Scan();if(!r4Known[r4UploadSlot]){r4Reply(500,"Không đọc lại được GIF đã lưu");return;}r9Preview=r4UploadSlot;r4Reply(200,"OK");''')
+        s=one(s,'r4Server.onNotFound([](){r4Reply(404,"Không tìm thấy");});','''r4Server.on("/api/sound",HTTP_POST,[](){int v;if(!r4ReadNumber("on",0,1,v)){r4Reply(400,"Thông số không hợp lệ");return;}r9SoundRequested=v;r4Reply(202,"Đã yêu cầu đổi âm thanh");});
+          r4Server.on("/api/preview",HTTP_POST,[](){int i=r4Slot();if(i<0||!r4SlotCount(i)){r4Reply(404,"Vị trí chưa có GIF");return;}r4ClosePlayback();r9Preview=i;r4Reply(200,"OK");});
+          r4Server.on("/api/preview/stop",HTTP_POST,[](){r9Preview=-1;r4ClosePlayback();r4Reply(200,"OK");});
+          r4Server.on("/api/audio/upload",HTTP_POST,[](){
+            if(r9AudioUpload)r9AudioUpload.close();
+            if(!r9AudioUploadOK||!r9AudioBytes||r9AudioBytes>R9_AUDIO_MAX){if(r4FS)LittleFS.remove("/custom.tmp");r4Reply(400,"Tệp âm thanh lỗi hoặc thiếu chỗ lưu");return;}
+            File f=LittleFS.open("/custom.tmp","r");bool valid=f&&f.size()==r9AudioBytes;f.close();
+            if(!valid){LittleFS.remove("/custom.tmp");r4Reply(500,"Không đọc lại được âm thanh");return;}
+            LittleFS.remove("/custom.bak");if(LittleFS.exists("/custom.pcm")&&!LittleFS.rename("/custom.pcm","/custom.bak")){LittleFS.remove("/custom.tmp");r4Reply(500,"Không sao lưu được âm thanh cũ");return;}
+            if(!LittleFS.rename("/custom.tmp","/custom.pcm")){if(LittleFS.exists("/custom.bak"))LittleFS.rename("/custom.bak","/custom.pcm");LittleFS.remove("/custom.tmp");r4Reply(500,"Lỗi lưu âm thanh");return;}LittleFS.remove("/custom.bak");r9AudioUploadOK=false;r4Reply(200,"OK");
+          },[](){HTTPUpload &u=r4Server.upload();r4TouchWeb();
+            if(u.status==UPLOAD_FILE_START){r9AudioBytes=0;r9AudioUploadOK=false;if(r9AudioUpload)r9AudioUpload.close();if(!r4FS)return;LittleFS.remove("/custom.tmp");r9AudioUpload=LittleFS.open("/custom.tmp","w");r9AudioUploadOK=(bool)r9AudioUpload;}
+            else if(u.status==UPLOAD_FILE_WRITE&&r9AudioUploadOK){if(u.currentSize>R9_AUDIO_MAX-r9AudioBytes||r9AudioUpload.write(u.buf,u.currentSize)!=u.currentSize)r9AudioUploadOK=false;else r9AudioBytes+=u.currentSize;}
+            else if(u.status==UPLOAD_FILE_END||u.status==UPLOAD_FILE_ABORTED){if(r9AudioUpload)r9AudioUpload.close();if(u.status==UPLOAD_FILE_ABORTED)r9AudioUploadOK=false;if(!r9AudioUploadOK&&r4FS)LittleFS.remove("/custom.tmp");}
+          });
+          r4Server.on("/api/audio/play",HTTP_POST,[](){int v;if(!r4ReadNumber("volume",1,100,v)){r4Reply(400,"Chọn âm lượng trên 0");return;}if(!r9AudioReady){r4Reply(503,"I2S chưa sẵn sàng");return;}if(!r9CustomSize()){r4Reply(404,"Chưa có âm thanh riêng");return;}r4Volume=v;r9CustomPending=true;r4Reply(202,"Đã yêu cầu phát");});
+          r4Server.onNotFound([](){r4Reply(404,"Không tìm thấy");});''')
+        s=one(s,'r4Active=false;r4ClosePlayback();}', 'r4Active=false;r9Preview=-1;r4ClosePlayback();if(r9AudioUpload)r9AudioUpload.close();r9AudioUploadOK=false;if(r4FS)LittleFS.remove("/custom.tmp");}')
+        s=one(s,'if(!r4FS||r4Active)return false;', 'if(!r4FS||(r4Active&&r9Preview<0))return false;if(r4Active)sleep=r9Preview>=3;')
+        s=one(s,'r4Playback=LittleFS.open(r4Path(slot),"r");','if(r4Active&&r9Preview>=0)slot=r9Preview;r4Playback=LittleFS.open(r4Path(slot),"r");')
+        s=one(s,'if(!r4FrameOK)return false;d.drawBitmap(0,0,16,64,r4Frame);','if(!r4FrameOK)return false;d.setDrawColor(1);d.setBitmapMode(0);d.drawBitmap(0,0,16,64,r4Frame);')
+        p.write_text(s,encoding='utf-8')
+
+        p=Path('src/mochi_page.h');s=p.read_text(encoding='utf-8')
+        s=one(s,'<button class="primary" id="upload" disabled>Lưu lên Mochi</button>','''<button class="primary" id="upload" disabled>Lưu và chiếu lên OLED</button><button id="showSlot">Chiếu GIF đã lưu</button><button id="stopPreview">Về màn hình Wi-Fi</button>''')
+        s=one(s,'<button id="test">Nghe thử</button>','''<button id="test">Nghe thử trên loa</button><p id="audioState"></p><button id="soundOn">Bật âm thanh thú cưng</button><button id="soundOff">Tắt âm thanh thú cưng</button></section><section><h2>Âm thanh riêng</h2><p>Chọn WAV PCM 8/16-bit, tối đa 4 giây được lưu; chuyển đổi 8 kHz mono tự động. Không cần mạng.</p><input type="file" id="wav" accept=".wav,audio/wav"><button id="wavUpload">Lưu âm thanh</button><button id="wavPlay">Phát trên Mochi</button><p id="wavState"></p>''')
+        s=one(s,'fetch(url,options)','fetch(url,{cache:"no-store",...options})')
+        s=one(s,"$('style').value=d.style;clipSpeeds=d.speeds;","$('style').value=d.style;$('audioState').textContent=(d.audioReady?'I2S: sẵn sàng':'I2S: lỗi khởi tạo')+' | Âm thanh thú cưng: '+(d.soundOn?'Bật':'Tắt')+' (Nghe thử vẫn hoạt động khi tắt)';$('wavState').textContent=d.customBytes?'Đã lưu '+d.customBytes+' byte':'Chưa có âm thanh riêng';clipSpeeds=d.speeds;")
+        s=one(s,"let f=new FormData();f.append('file',new Blob([pack(frames)],{type:'application/octet-stream'}),'frames.mgf');", "let target=+$('slot').value,expected=frames.length;let f=new FormData();f.append('file',new Blob([pack(frames)],{type:'application/octet-stream'}),'frames.mgf');")
+        s=one(s,"req('/api/upload?slot='+$('slot').value", "req('/api/upload?slot='+target")
+        s=one(s,"await refresh();say('Đã lưu GIF thành công.')","let state=await(await req('/api/state')).json();if(state.slots[target]!==expected)throw Error('ESP32 chưa xác nhận đủ khung');await refresh();say('Đã đọc lại GIF từ flash. OLED đang phát thử; giữ touch 1,5 giây để thoát Wi-Fi.')")
+        s=one(s,"say('Đã lưu cài đặt.')","let d=await(await req('/api/state')).json();if(d.speed!==+$('speed').value||d.volume!==+$('volume').value||d.style!==+$('style').value)throw Error('ESP32 chưa nhận đúng cấu hình');say('ESP32 đã xác nhận cài đặt.')")
+        s=one(s,"refresh().catch(e=>say(e.message));",'''async function setSound(on){try{await post('/api/sound',{on});let d=await(await req('/api/state')).json();if(d.soundOn!==Boolean(on))throw Error('Thiết bị chưa xác nhận');await refresh();say(on?'Đã bật âm thanh thú cưng':'Đã tắt âm thanh thú cưng')}catch(e){say(e.message)}}$('soundOn').onclick=()=>setSound(1);$('soundOff').onclick=()=>setSound(0);
+        $('showSlot').onclick=async()=>{try{await post('/api/preview',{slot:$('slot').value});say('Đang chiếu GIF lên OLED.')}catch(e){say(e.message)}};
+        $('stopPreview').onclick=async()=>{try{await post('/api/preview/stop',{});say('Đã về màn hình Wi-Fi.')}catch(e){say(e.message)}};
+        function wavPCM(buf){const v=new DataView(buf),tag=o=>String.fromCharCode(...new Uint8Array(buf,o,4));if(v.byteLength<44||tag(0)!=='RIFF'||tag(8)!=='WAVE')throw Error('Chọn WAV PCM');let fmt=null,data=-1,len=0;for(let p=12;p+8<=v.byteLength;){let k=tag(p),n=v.getUint32(p+4,true),o=p+8;if(o+n>v.byteLength)throw Error('WAV thiếu dữ liệu');if(k==='fmt '&&n>=16)fmt=[v.getUint16(o,true),v.getUint16(o+2,true),v.getUint32(o+4,true),v.getUint16(o+14,true),v.getUint16(o+12,true)];if(k==='data'){data=o;len=n;}p=o+n+(n&1)}if(!fmt||data<0)throw Error('WAV thiếu định dạng');let [type,ch,rate,bits,align]=fmt;if(type!==1||ch<1||ch>2||rate<8000||rate>192000||![8,16].includes(bits)||align!==ch*bits/8)throw Error('Chỉ hỗ trợ PCM 8/16-bit mono/stereo');let count=Math.floor(len/align),n=Math.min(32000,Math.floor(count*8000/rate));if(!n)throw Error('WAV rỗng');let out=new Uint8Array(n);for(let i=0;i<n;i++){let a=Math.floor(i*rate/8000),b=Math.min(count,Math.max(a+1,Math.floor((i+1)*rate/8000))),sum=0;for(let j=a;j<b;j++)for(let c=0;c<ch;c++){let p=data+j*align+c*bits/8;sum+=bits===8?v.getUint8(p)-128:v.getInt16(p,true)/256;}out[i]=Math.max(0,Math.min(255,Math.round(128+sum/((b-a)*ch))));}return out;}
+        $('wavUpload').onclick=async()=>{if(busy)return;busy=true;try{let f=$('wav').files[0];if(!f||f.size>8*1024*1024)throw Error('Chọn WAV tối đa 8 MB');let pcm=wavPCM(await f.arrayBuffer()),form=new FormData();form.append('file',new Blob([pcm]),'custom.pcm');await req('/api/audio/upload',{method:'POST',body:form});let d=await(await req('/api/state')).json();if(d.customBytes!==pcm.length)throw Error('ESP32 chưa xác nhận tệp');await refresh();say('Đã lưu âm thanh riêng. Nhấn Phát trên Mochi.')}catch(e){say(e.message)}finally{busy=false}};
+        $('wavPlay').onclick=async()=>{try{await post('/api/audio/play',{volume:$('volume').value});say('Đã gửi lệnh phát đến ESP32.')}catch(e){say(e.message)}};
+        refresh().catch(e=>say(e.message));''')
+        p.write_text(s,encoding='utf-8')
+
+        p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text(encoding='utf-8')
+        s=one(s,'struct SnoopyNote { int hz; int ms; };','struct SnoopyNote { int hz; int ms; bool force=false; uint8_t *custom=nullptr; unsigned length=0; };')
+        s=one(s,'if(!settings.soundEnabled) continue;','if(!settings.soundEnabled&&!n.force){free(n.custom);continue;}')
+        s=one(s,'if(n.hz<0){','''if(n.custom){
+              for(unsigned off=0;off<n.length;off+=64){unsigned count=min(64U,n.length-off);
+                for(unsigned i=0;i<count;i++){int16_t v=(int16_t)(((int)n.custom[off+i]-128)*200*(int)r4Volume/100);frames[i*4]=v;frames[i*4+1]=v;frames[i*4+2]=v;frames[i*4+3]=v;}
+                size_t written=0;if(i2s_write(I2S_NUM_0,frames,count*4*sizeof(int16_t),&written,pdMS_TO_TICKS(100))!=ESP_OK)break;}
+              free(n.custom);continue;
+            }
+            if(n.hz<0){''')
+        s=one(s,'if(!settings.soundEnabled)break;','if(!settings.soundEnabled&&!n.force)break;')
+        s=one(s,'i2s_zero_dma_buffer(I2S_NUM_0); digitalWrite(7,HIGH);','i2s_zero_dma_buffer(I2S_NUM_0); digitalWrite(7,HIGH);r9AudioReady=true;')
+        s=one(s,'if(r4TestPending){r4TestPending=false;r5Effect(r5Sound);}','''if(r9SoundRequested>=0){settings.soundEnabled=r9SoundRequested!=0;r9SoundRequested=-1;saveSettings();}
+            r9SoundOn=settings.soundEnabled;
+            if(r4TestPending){r4TestPending=false;if(noteQueue){SnoopyNote n={-1-(int)r5Sound,1,true};xQueueSend(noteQueue,&n,0);}}
+            if(r9CustomPending){r9CustomPending=false;File f=LittleFS.open("/custom.pcm","r");size_t len=f?f.size():0;
+              if(noteQueue&&len&&len<=R9_AUDIO_MAX){uint8_t* data=(uint8_t*)malloc(len);if(data){if(f.read(data,len)==len){SnoopyNote n={-1,1,true,data,(unsigned)len};if(xQueueSend(noteQueue,&n,0)!=pdTRUE)free(data);}else free(data);}}f.close();}
+            if(r4Active&&r9Preview>=0){display.clearBuffer();if(r4DrawCustom(display,r9Preview>=3)){display.sendBuffer();delay(5);return;}r9Preview=-1;}''')
+        p.write_text(s,encoding='utf-8')
+        print('R9: device preview, checked config, forced audio test and optional local WAV upload')
+        PY
+    - name: R10 expand GIF and sound library
+      working-directory: meteor
+      run: |
+        set -euo pipefail
+        python - <<'PY'
+        from pathlib import Path
+        import re, math
+        
+        def sub(s,a,b):
+            if s.count(a)!=1: raise ValueError(f'R10 anchor {a[:120]!r}: {s.count(a)}')
+            return s.replace(a,b,1)
+        p=Path('src/mochi_local.h');s=p.read_text()
+        s=sub(s,'static uint16_t r4Known[6]={0};','static constexpr int R10_GIFS=24;\nstatic uint16_t r4Known[R10_GIFS]={0};\nstatic bool r10Sleep(int i){return (i>=3&&i<6)||i>=18;}')
+        s=sub(s,'static uint16_t r5Speeds[6]={100,100,100,100,100,100};','static uint16_t r5Speeds[24]={'+','.join(['100']*24)+'};')
+        s=s.replace('i<6;i++','i<24;i++')
+        s=sub(s,"return v.length()==1&&v[0]>='0'&&v[0]<='5'?v[0]-'0':-1;",'''if(!v.length()||v.length()>2)return -1;for(unsigned i=0;i<v.length();i++)if(v[i]<'0'||v[i]>'9')return -1;int n=v.toInt();return n>=0&&n<24?n:-1;''')
+        s=sub(s,'int choices[3],n=0;for(int i=sleep?3:0;i<(sleep?6:3);i++)if(r4Known[i])choices[n++]=i;','int choices[24],n=0;for(int i=0;i<24;i++)if(r10Sleep(i)==sleep&&r4Known[i])choices[n++]=i;')
+        s=sub(s,'if(!n&&sleep){for(int i=0;i<3;i++)if(r4Known[i])choices[n++]=i;}','if(!n&&sleep){for(int i=0;i<24;i++)if(!r10Sleep(i)&&r4Known[i])choices[n++]=i;}')
+        s=sub(s,'if(!n)return false;int slot=','if(!n&&r4Active&&r9Preview>=0)choices[n++]=r9Preview;if(!n)return false;int slot=')
+        s=sub(s,'sleep=r9Preview>=3;','sleep=r10Sleep(r9Preview);')
+        s=s.replace('r4Speed*r5Speeds[r4Playing]','r4Speed*max(25U,(unsigned)r5Speeds[r4Playing])')
+        # Sound slots 0-9 correspond to actions; 10 keeps the old R9 manual file.
+        s=sub(s,'static size_t r9CustomSize(){if(!r4FS)return 0;File f=LittleFS.open("/custom.pcm","r");size_t n=f?f.size():0;return n<=R9_AUDIO_MAX?n:0;}','''static int r10UploadAudio=10,r10PlayAudio=10;
+        static String r10AudioPath(int i){return i==10?String("/custom.pcm"):String("/sound")+i+".pcm";}
+        static int r10AudioSlot(){String v=r4Server.arg("audio");if(!v.length())return 10;if(v.length()>2)return -1;for(unsigned j=0;j<v.length();j++)if(v[j]<'0'||v[j]>'9')return -1;int i=v.toInt();return i>=0&&i<=10?i:-1;}
+        static size_t r9CustomSize(int i=10){if(!r4FS||i<0||i>10)return 0;File f=LittleFS.open(r10AudioPath(i),"r");size_t n=f?f.size():0;return n<=R9_AUDIO_MAX?n:0;}''')
+        s=sub(s,'LittleFS.remove("/custom.tmp");r4Scan();','''LittleFS.remove("/custom.tmp");for(int i=0;i<11;i++){String p=r10AudioPath(i),b=p+".bak";if(!LittleFS.exists(p)&&LittleFS.exists(b))LittleFS.rename(b,p);else if(LittleFS.exists(b))LittleFS.remove(b);}r4Scan();''')
+        # Use per-slot paths for atomic replace. Old R9 recovery above retained.
+        a=s.index('    LittleFS.remove("/custom.bak");',s.index('r4Server.on("/api/audio/upload"'))
+        b=s.index('r9AudioUploadOK=false;r4Reply(200,"OK");',a)
+        s=s[:a]+'''    String p=r10AudioPath(r10UploadAudio),backup=p+".bak";LittleFS.remove(backup);if(LittleFS.exists(p)&&!LittleFS.rename(p,backup)){LittleFS.remove("/custom.tmp");r4Reply(500,"Không sao lưu được âm thanh cũ");return;}
+            if(!LittleFS.rename("/custom.tmp",p)){if(LittleFS.exists(backup))LittleFS.rename(backup,p);LittleFS.remove("/custom.tmp");r4Reply(500,"Lỗi lưu âm thanh");return;}LittleFS.remove(backup);'''+s[b:]
+        s=sub(s,'if(!r4FS)return;LittleFS.remove("/custom.tmp");r9AudioUpload=','r10UploadAudio=r10AudioSlot();if(!r4FS||r10UploadAudio<0)return;LittleFS.remove("/custom.tmp");r9AudioUpload=')
+        s=sub(s,'if(!r9CustomSize()){r4Reply(404,"Chưa có âm thanh riêng");return;}r4Volume=v;r9CustomPending=true;','int i=r10AudioSlot();if(i<0||!r9CustomSize(i)){r4Reply(404,"Chưa có âm thanh riêng");return;}r4Volume=v;r10PlayAudio=i;r9CustomPending=true;')
+        s=sub(s,'r4Server.onNotFound([](){r4Reply(404,"Không tìm thấy");});','''r4Server.on("/api/audio/delete",HTTP_POST,[](){int i=r10AudioSlot();if(!r4FS||i<0){r4Reply(400,"Vị trí lỗi");return;}String p=r10AudioPath(i);if(LittleFS.exists(p)&&!LittleFS.remove(p)){r4Reply(500,"Không xóa được");return;}LittleFS.remove(p+".bak");r4Reply(200,"OK");});
+          r4Server.onNotFound([](){r4Reply(404,"Không tìm thấy");});''')
+        s=sub(s,'j+="],\\"speeds\\":[";','j+="],\\"audioSlots\\":[";for(int i=0;i<11;i++){if(i)j+=",";j+=String(r9CustomSize(i));}j+="],\\"speeds\\":[";')
+        s=sub(s,'r4ReadNumber("effect",0,9,e)','r4ReadNumber("effect",0,29,e)')
+        p.write_text(s)
+        p=Path('src/mochi_page.h');s=p.read_text()
+        names=['Bình thường '+str(i) for i in range(1,4)]+['Ngủ '+str(i) for i in range(1,4)]+['Bình thường '+str(i) for i in range(4,16)]+['Ngủ '+str(i) for i in range(4,10)]
+        import json
+        s=sub(s,"const names=['Bình thường 1','Bình thường 2','Bình thường 3','Ngủ 1','Ngủ 2','Ngủ 3'];",'const names='+json.dumps(names,ensure_ascii=False)+';')
+        s,n=re.subn(r'<select id="slot">.*?</select>','<select id="slot">'+''.join(f'<option value="{i}">{name}</option>' for i,name in enumerate(names))+'</select>',s,count=1);assert n==1
+        s=s.replace('clipSpeeds=[100,100,100,100,100,100]','clipSpeeds=Array(24).fill(100)')
+        audio=['Mở màn','Vuốt ve','Xác nhận','Ăn uống','Nhảy','Thua game','Thắng game','Ngủ','Tiến hóa','Thức dậy']
+        s=sub(s,'<h2>Âm thanh riêng</h2>','<h2>Âm thanh riêng</h2><label>Gán theo hành động</label><select id="audioSlot">'+''.join(f'<option value="{i}">{v}</option>' for i,v in enumerate(audio+['Âm thanh tự do (R9)']))+'</select><button id="audioDelete">Xóa âm thanh vị trí này</button><p id="audioLibrary"></p>')
+        s,n=re.subn(r'<select id="effect">.*?</select>','<select id="effect">'+''.join(f'<option value="{i}">{audio[i%10]} - biến thể {i//10+1}</option>' for i in range(30))+'</select>',s,count=1);assert n==1
+        s=sub(s,"$('wavState').textContent=d.customBytes?", "$('audioLibrary').textContent=d.audioSlots.map((v,i)=>$('audioSlot').options[i].text+': '+(v?(v/8000).toFixed(1)+'s':'Trống')).join(' | ');d.customBytes=d.audioSlots[+$('audioSlot').value];$('wavState').textContent=d.customBytes?")
+        s=sub(s,"req('/api/audio/upload',{method:'POST',body:form})","req('/api/audio/upload?audio='+$('audioSlot').value,{method:'POST',body:form})")
+        s=sub(s,'if(d.customBytes!==pcm.length)',"if(d.audioSlots[+$('audioSlot').value]!==pcm.length)")
+        s=sub(s,"post('/api/audio/play',{volume:$('volume').value})","post('/api/audio/play',{volume:$('volume').value,audio:$('audioSlot').value})")
+        s=sub(s,"$('wavPlay').onclick=", "$('audioSlot').onchange=()=>refresh().catch(e=>say(e.message));$('audioDelete').onclick=async()=>{if(!confirm('Xóa âm thanh này?'))return;try{await post('/api/audio/delete',{audio:$('audioSlot').value});await refresh();say('Đã xóa')}catch(e){say(e.message)}};$('wavPlay').onclick=")
+        p.write_text(s)
+        # Create two alternate synthesized variants of each existing effect, preserving the original first ten.
+        p=Path('src/mochi_pcm.h');s=p.read_text();new=[]
+        for i in range(10):
+            m=re.search(r'r5pcm'+str(i)+r'\[\][^=]*=\s*\{([\d,]+)\}',s);assert m,i
+            data=list(map(int,m.group(1).split(',')))
+            for j,ratio in enumerate((1.15,.85),1):
+                k=i+j*10; out=[]
+                for x in range(int(len(data)/ratio)):
+                    a=x*ratio;l=min(int(a),len(data)-1);r=min(l+1,len(data)-1);v=data[l]+(data[r]-data[l])*(a-l);out.append(round(v))
+                new.append(f'static const uint8_t r5pcm{k}[] PROGMEM = {{'+','.join(map(str,out))+'};')
+        a=s.index('static const R5Sample r5Samples[]');s=s[:a]+'\n'.join(new)+'\nstatic const R5Sample r5Samples[] = {'+','.join('{r5pcm%d,sizeof(r5pcm%d)}'%(i,i) for i in range(30))+'};\n';p.write_text(s)
+        p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text()
+        s=sub(s,'r9Preview>=3','r10Sleep(r9Preview)')
+        s=sub(s,'File f=LittleFS.open("/custom.pcm","r");size_t len=f?f.size():0;','File f=LittleFS.open(r10AudioPath(r10PlayAudio),"r");size_t len=f?f.size():0;')
+        s=sub(s,'SnoopyNote n={-1-(int)id,1};xQueueSend(noteQueue,&n,0);','''if(uxQueueMessagesWaiting(noteQueue)>=2)return;\n  if(r9CustomSize(id)){File f=LittleFS.open(r10AudioPath(id),"r");size_t len=f?f.size():0;if(len&&len<=R9_AUDIO_MAX){uint8_t* data=(uint8_t*)malloc(len);if(data){if(f.read(data,len)==len){SnoopyNote custom={-1,1,false,data,(unsigned)len};if(xQueueSend(noteQueue,&custom,0)==pdTRUE)return;}free(data);}}}
+          SnoopyNote n={-1-(int)(id+10*(esp_random()%3)),1};xQueueSend(noteQueue,&n,0);''')
+        p.write_text(s)
+        print('R10: 24 GIF slots, 11 user audio slots, 30 built-in effects')
+        PY
     - name: Build and check size
       working-directory: meteor
       run: |-
@@ -1353,8 +1523,8 @@ jobs:
         set -euo pipefail
         B=.pio/build/esp32-c3-devkitm-1
         mkdir -p output
-        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Mochi-R8-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
-        cp "$B/firmware.bin" output/Mochi-R8-update.bin
+        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Mochi-R10-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        cp "$B/firmware.bin" output/Mochi-R10-update.bin
         cp LICENSE output/
         git rev-parse HEAD > output/UPSTREAM-COMMIT.txt
         sha256sum output/*.bin > output/SHA256SUMS.txt
@@ -1363,18 +1533,18 @@ jobs:
         python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
     - uses: actions/upload-artifact@v4
       with:
-        name: Mochi-R8-Studio
+        name: Mochi-R10-Studio
         path: |
-          meteor/output/Mochi-R8-full.bin
+          meteor/output/Mochi-R10-full.bin
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
           meteor/output/*COMMIT*
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
       with:
-        name: Mochi-R8-Update-Only
+        name: Mochi-R10-Update-Only
         path: |
-          meteor/output/Mochi-R8-update.bin
+          meteor/output/Mochi-R10-update.bin
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
           meteor/output/*COMMIT*
@@ -1383,7 +1553,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: Mochi-R8-diagnostics
+        name: Mochi-R10-diagnostics
         path: |-
           meteor/build.log
           meteor/src/
