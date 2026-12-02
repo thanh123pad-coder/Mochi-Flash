@@ -1,4 +1,4 @@
-name: Build Snoopy R11.2 QBIT
+name: Build Snoopy R11.2 QBIT Menu Fix
 permissions:
   contents: read
 jobs:
@@ -2129,6 +2129,184 @@ jobs:
         ' 'QBIT by SeanChangX; original games and assets, CC BY-NC-SA 4.0.' 'Source: https://github.com/SeanChangX/QBIT' 'Revision: 86be48beaea7805c1e44a38963184c371d2c65f2' 'Adaptation: shared OLED orientation, touch event adapter, NVS scores and Snoopy rewards. No changes to the three original game modules or assets.' 'T-Rex assets: AlexIII/t-rex-duino (MIT), as attributed by QBIT.' 'Noncommercial use only; comply with attribution and share-alike obligations.' > qbit-attribution/QBIT-NOTICE.txt
         # Keep the asset author's original MIT notice with the distribution.
         curl --fail --silent --show-error --location --retry 2 https://raw.githubusercontent.com/AlexIII/t-rex-duino/master/LICENSE -o qbit-attribution/TREX-ASSETS-LICENSE.txt || curl --fail --silent --show-error --location --retry 2 https://raw.githubusercontent.com/AlexIII/t-rex-duino/main/LICENSE -o qbit-attribution/TREX-ASSETS-LICENSE.txt || { echo "::warning::T-Rex upstream MIT notice fetch failed; verify notice before redistribution"; }
+    - name: Fix touch selection and unlock game menu
+      working-directory: meteor
+      run: |
+        python - <<'TOUCH_FIX_PY'
+        from pathlib import Path
+        import re
+        p=Path('src/MeteorVirtualPetESP.ino'); s=p.read_text(encoding='utf-8')
+        def one(a,b):
+         global s
+         if s.count(a)!=1: raise RuntimeError('Touch fix anchor: '+repr(a))
+         s=s.replace(a,b,1)
+        def body(name,new):
+         global s
+         m=list(re.finditer(r'(?m)^void\s+'+name+r'\s*\(\s*\)\s*\{',s))
+         if len(m)!=1: raise RuntimeError('Touch fix function: '+name)
+         a=m[0].end(); b=a; d=1
+         while d and b<len(s):
+          d+=(s[b]=='{')-(s[b]=='}'); b+=1
+         if d: raise RuntimeError('unclosed '+name)
+         s=s[:a]+'\n'+new+'\n}'+s[b:]
+        # Only menu selection changes; the raw QBIT input edges are untouched.
+        one('if(raw||snoopyStable)snoopySuppress=true;', 'snoopySuppress=raw||snoopyStable;')
+        one('if(now-snoopyStarted>=450){snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;snoopyTaps=0;}', 'if(now-snoopyStarted>=350){snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;snoopyTaps=0;}')
+        one('}else if(held>=450){\n      snoopySuppress=true;snoopyTaps=0;snoopyKey=0;', '}else if(held>=450 && (snShowTools || (currentMenu==MENU_MAIN&&snoopyFace))){\n      snoopySuppress=true;snoopyTaps=0;snoopyKey=0;')
+        one('snoopyKey=taps==1?BTN_RIGHT_PIN:BTN_LEFT_PIN;r3KeyTime=now;', '''const bool menuOK=!snShowTools && !(currentMenu==MENU_MAIN&&snoopyFace) &&
+                currentMenu!=MENU_SETUP && currentMenu!=MENU_EDIT_TIME && currentMenu!=MENU_CONFIRM_RESET && !inGame;
+              snoopyKey=taps==1?BTN_RIGHT_PIN:(menuOK?BTN_SELECT_PIN:BTN_LEFT_PIN);r3KeyTime=now;''')
+        # Arcade is independent of the life stage and sleep. Allow browsing shop without waking Pet.
+        body('actionPlay','  currentMenu=MENU_GAME_SELECT;\n  gameSelectIndex=0;\n  beepSelect();')
+        body('actionShop','  currentMenu=MENU_SHOP;\n  shopSelectIndex=0;\n  shopDetailView=false;\n  beepSelect();')
+        # Open food menu even when full, but retain the original food transaction validation.
+        body('actionFeed','  currentMenu=MENU_FOOD_SELECT;\n  foodSelectIndex=0;\n  beepSelect();')
+        # Show the current reason care actions are restricted rather than leaving the user guessing.
+        one('const bool egg=pet.ageMinutes<5;', 'const bool egg=getLifeStage()==STAGE_EGG;')
+        one('r4Text(display,2,9,egg?"PET: Trứng":"PET: Thú cưng");', 'r4Text(display,2,9,egg?"PET: Trứng":(pet.isSleeping?"PET: Đang ngủ":"PET: Thú cưng"));')
+        p.write_text(s,encoding='utf-8')
+        print('Menu touch fix applied; QBIT source and partition layout unchanged.')
+        TOUCH_FIX_PY
+    - name: Unify Snoopy menu and expose utilities
+      working-directory: meteor
+      run: |
+        python - <<'SNOOPY_MENU_PY'
+        from pathlib import Path
+        import re
+        p=Path('src/MeteorVirtualPetESP.ino')
+        s=p.read_text(encoding='utf-8')
+        def one(a,b):
+         global s
+         if s.count(a)!=1:raise ValueError('Menu fix anchor '+repr(a[:100])+': '+str(s.count(a)))
+         s=s.replace(a,b,1)
+        def body(sig,new):
+         global s
+         if s.count(sig)!=1:raise ValueError('Menu fix function '+sig)
+         a=s.index(sig)+len(sig);b=a;depth=1
+         while depth and b<len(s):
+          depth+=(s[b]=='{')-(s[b]=='}');b+=1
+         if depth:raise ValueError('Unclosed function '+sig)
+         s=s[:a]+'\n'+new+'\n}'+s[b:]
+        # Single, visible menu: no tap sequence is allowed to open Wi-Fi.
+        # Keep QBIT edge handling and the existing game hold behavior.
+        one('static void snoopyPoll() {', '''static void snMenuOpen(uint8_t page){
+          snoopyFace=true;snoopyClock=false;r3Profile=false;
+          snShowTools=true;snToolPage=page;snToolChoice=(page==5?1:0);
+          snoopyKey=0;snoopyTaps=0;r9Preview=-1;r4ClosePlayback();snRendered=-1;
+        }
+        static void snoopyPoll() {''')
+        one('if(now-snoopyStarted>=350){snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;snoopyTaps=0;}', '''if(now-snoopyStarted>=350){
+                if(!snShowTools&&currentMenu==MENU_MAIN&&snoopyFace)snMenuOpen(0);
+                else {snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;snoopyTaps=0;}
+              }''')
+        # Existing overlay still supports long hold to exit. Also accept triple tap there.
+        one('else if(!r4Active&&!directGame){','else if(r4Active&&!directGame){if(snoopyTaps<3)snoopyTaps++;snoopyReleased=now;}\n    else if(!r4Active&&!directGame){')
+        a=s.index('}else if(held>=450 && (snShowTools || (currentMenu==MENU_MAIN&&snoopyFace))){')
+        b=s.index('\n  }\n  if(!snoopyStable',a)
+        # Replace only the home/tools hold branch. Keep surrounding game and setup branches.
+        s=s[:a]+''' }else if(held>=350 && (snShowTools || (currentMenu==MENU_MAIN&&snoopyFace))){
+              snoopySuppress=true;snoopyTaps=0;snoopyKey=0;
+              if(snShowTools){snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;}
+              else snMenuOpen(0);
+            }'''+s[b:]
+        one('if(!snoopyStable&&!snoopySuppress&&!r4Active&&snoopyTaps&&now-snoopyReleased>=220){','if(!snoopyStable&&!snoopySuppress&&snoopyTaps&&now-snoopyReleased>=220){')
+        one('''if(snShowTools)r6Home();
+              else if(currentMenu==MENU_MAIN&&snoopyFace)r6OpenStudio();
+              else r6Home();''','''if(r4Active)r4Stop();
+              r6Home();''')
+        one('''}else if(taps==1 || taps==2){
+              const bool menuOK''','''}else if(!r4Active&&(taps==1 || taps==2)){
+              if(taps==2&&!snShowTools&&currentMenu==MENU_MAIN&&snoopyFace){snMenuOpen(5);return;}
+              const bool menuOK''')
+        # Eliminate stale alternate companion shortcuts. Preserve the existing petting effect.
+        body('static void snoopyCompanionInput() {', '''  const uint8_t key=snoopyKey;snoopyKey=0;
+          if(key==BTN_RIGHT_PIN||snoopyPet){
+            int old=pet.happiness;handleTouch();if(pet.happiness>old){r3Award(1);petSave();}
+            snoopyMoodUntil=millis()+4500;r5Effect(random(2)?1:9);
+          }
+          snoopyPet=false;''')
+        # Label the animation mode (custom GIF remains full screen).
+        s=s.replace('pet.isSleeping?"Ngu":"3x:WiFi"','pet.isSleeping?"Ngu":"Giu:Menu"')
+        s=s.replace('"Giữ/3x: WiFi"','"Giữ: menu"')
+        s=s.replace('"Thử lại: chạm 3 lần"','"Menu > Wi-Fi"')
+        # Utility pages run before the original loop's updateClock(); keep offline time advancing.
+        one('if(snShowTools){snDrawTools();delay(5);return;}','if(snShowTools){updateClock();snDrawTools();delay(5);return;}')
+        body('static void snDrawTools(){',r'''  static const char* labels[]={"Pet","Đồng hồ","Thời tiết","Tập trung 25/5","Bấm giờ","Đếm ngược","Wi-Fi","EXP / Tiến hóa","Về Mochi"};
+          static const uint8_t count=sizeof(labels)/sizeof(labels[0]);
+          const uint8_t k=snoopyKey;snoopyKey=0;
+          if(snToolPage==0){
+            if(k==BTN_RIGHT_PIN)snToolChoice=(snToolChoice+1)%count;
+            if(k==BTN_LEFT_PIN)snToolChoice=(snToolChoice+count-1)%count;
+            if(k==BTN_SELECT_PIN){
+              switch(snToolChoice){
+                case 0: snShowTools=false;snoopyFace=false;snoopyClock=false;r3Profile=false;menuSelection=0;return;
+                case 1: snToolPage=5;break;
+                case 2: snToolPage=4;break;
+                case 3: snToolPage=1;break;
+                case 4: snToolPage=2;break;
+                case 5: snToolPage=3;break;
+                case 6:
+                  if(snOnline){r6Home();r4Active=true;r4TouchWeb();}
+                  else r6OpenStudio();
+                  return;
+                case 7: snToolPage=6;break;
+                default:r6Home();return;
+              }
+              if(snToolPage<=3&&snTimer.mode!=snToolPage)snTimer.choose(snToolPage,millis());
+            }
+          }else{
+            if(k==BTN_SELECT_PIN){snToolPage=0;return;}
+            if(k==BTN_RIGHT_PIN){if(snToolPage==4)snWeatherDue=millis();else if(snToolPage<=3)snTimer.toggle(millis());}
+            if(k==BTN_LEFT_PIN&&snToolPage<=3)snTimer.choose(snToolPage,millis());
+          }
+          display.clearBuffer();display.setDrawColor(1);display.setFont(u8g2_font_6x10_tf);
+          if(snToolPage==0){
+            char index[12];snprintf(index,sizeof(index),"%u/%u",(unsigned)snToolChoice+1,(unsigned)count);
+            r4Text(display,2,9,"MENU SNOOPY");display.drawStr(128-display.getStrWidth(index),9,index);
+            uint8_t first=snToolChoice<4?0:snToolChoice-3;
+            for(uint8_t j=0;j<4&&first+j<count;j++){
+              uint8_t i=first+j;int y=20+j*10;
+              if(snToolChoice==i){display.drawBox(0,y-9,128,10);display.setDrawColor(0);}
+              r4Text(display,4,y,labels[i]);display.setDrawColor(1);
+            }
+            r4Text(display,2,63,"Chạm: chọn Giữ: OK");
+          }else if(snToolPage==5){
+            char b[24];time_t epoch=time(nullptr);struct tm local={};bool synced=epoch>1700000000 && localtime_r(&epoch,&local)!=nullptr;
+            unsigned hh=synced?(unsigned)local.tm_hour:(unsigned)clockHour;
+            unsigned mm=synced?(unsigned)local.tm_min:(unsigned)clockMinute;
+            r4Text(display,2,10,"ĐỒNG HỒ");snprintf(b,sizeof(b),"%02u:%02u",hh,mm);
+            display.setFont(u8g2_font_10x20_tf);display.drawStr((128-display.getStrWidth(b))/2,34,b);display.setFont(u8g2_font_6x10_tf);
+            if(synced){snprintf(b,sizeof(b),"%02d/%02d/%04d",local.tm_mday,local.tm_mon+1,local.tm_year+1900);display.drawStr(2,47,b);}
+            else r4Text(display,2,47,"Giờ cài trên Pet");
+            r4Text(display,2,62,"Giữ: về menu");
+          }else if(snToolPage==4){
+            r4Text(display,2,10,"THỜI TIẾT");char b[32];
+            if(snWeather.updated){
+              snprintf(b,sizeof(b),"%.1f C",snWeather.temp);display.setFont(u8g2_font_10x20_tf);display.drawStr(2,31,b);display.setFont(u8g2_font_6x10_tf);
+              r4Text(display,2,43,snWeatherLabel(snWeather.condition));snprintf(b,sizeof(b),"Do am: %d%%",snWeather.humidity);display.drawStr(2,53,b);
+            }else if(!snWeatherConfigured)r4Text(display,2,32,"Cài API trên web");
+            else if(!snOnline)r4Text(display,2,32,"Chưa có Wi-Fi");
+            else if(snWeatherBusy)r4Text(display,2,32,"Đang cập nhật...");
+            else if(snWeather.code){snprintf(b,sizeof(b),"Loi API: %d",snWeather.code);display.drawStr(2,32,b);}
+            else r4Text(display,2,32,"Chạm để cập nhật");
+            r4Text(display,2,63,"Chạm:tải Giữ:về");
+          }else if(snToolPage==6){
+            char b[32];unsigned long lv=1+r3XP/100;
+            r4Text(display,2,10,"EXP / TIẾN HÓA");snprintf(b,sizeof(b),"Cap %lu | %u xu",lv,(unsigned)pet.coins);display.drawStr(2,24,b);
+            snprintf(b,sizeof(b),"EXP %lu / %lu",(unsigned long)r3XP,min(4900UL,lv*100UL));display.drawStr(2,36,b);
+            display.drawFrame(2,40,124,10);display.drawBox(4,42,lv>=50?120:(r3XP%100)*120/100,6);r4Text(display,2,62,"Giữ: về menu");
+          }else{
+            r4Text(display,2,10,snToolPage==1?(snTimer.resting?"NGHỈ NGƠI":"TẬP TRUNG"):snToolPage==2?"BẤM GIỜ":"ĐẾM NGƯỢC");
+            uint32_t sec=snTimer.seconds();char b[24];snprintf(b,sizeof(b),"%02lu:%02lu",(unsigned long)(sec/60),(unsigned long)(sec%60));
+            display.setFont(u8g2_font_10x20_tf);display.drawStr((128-display.getStrWidth(b))/2,37,b);display.setFont(u8g2_font_6x10_tf);
+            r4Text(display,2,49,snTimer.running?"Chạm: tạm dừng":"Chạm: bắt đầu");r4Text(display,2,62,"2x: reset  Giữ: về");
+          }
+          display.sendBuffer();''')
+        p.write_text(s,encoding='utf-8')
+        p=Path('src/mochi_local.h');s=p.read_text(encoding='utf-8');one('Snoopy-R11.2-Dual','Snoopy-R11.2-Menu');p.write_text(s,encoding='utf-8')
+        p=Path('src/mochi_page.h');s=p.read_text(encoding='utf-8');one('<h1>Snoopy Studio</h1>','<h1>Snoopy Studio</h1><p>OLED: giữ touch tại Mochi để mở menu; chạm kép mở đồng hồ; chạm ba lần về Mochi. Wi-Fi nằm trong menu.</p>');s=s.replace('Đặt GIF làm thú cưng mặc định','Đặt GIF làm Mochi mặc định');p.write_text(s,encoding='utf-8')
+        print('Unified menu: Pet, Clock, Weather, Pomodoro, Stopwatch, Countdown, Wi-Fi, EXP, Home. QBIT sources unchanged.')
+        SNOOPY_MENU_PY
     - name: Configure 4MB single-app flash layout
       working-directory: meteor
       run: |
@@ -2179,8 +2357,8 @@ jobs:
         assert (b/'firmware.bin').stat().st_size<=0x280000,'Application does not fit'
         print('Verified generated partition table and application size:',entries)
         CHECK_PARTITIONS
-        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-4MB-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
-        cp "$B/firmware.bin" output/Snoopy-R11.2-app-0x10000.bin
+        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-menu-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        cp "$B/firmware.bin" output/Snoopy-R11.2-menu-app-0x10000.bin
         cp "$B/partitions.bin" output/Snoopy-R11.2-partitions-0x8000.bin
         cp snoopy_partitions.csv output/
         printf '%s\n' 'FULL: flash full.bin at 0x0; may overwrite NVS/settings. Back up first.' 'MIGRATION: only from standard default.csv layout; flash BOTH partitions-0x8000.bin and app-0x10000.bin at their indicated offsets, no erase-all. Back up first.' 'No OTA slot; subsequent updates use USB.' > output/FLASH-README.txt
@@ -2195,9 +2373,9 @@ jobs:
         python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-4MB-Full
+        name: Snoopy-R11.2-Menu-Full
         path: |
-          meteor/output/Snoopy-R11.2-4MB-full.bin
+          meteor/output/Snoopy-R11.2-menu-full.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
@@ -2205,9 +2383,9 @@ jobs:
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-4MB-Migration-TWO-FILES
+        name: Snoopy-R11.2-Menu-Update
         path: |
-          meteor/output/Snoopy-R11.2-app-0x10000.bin
+          meteor/output/Snoopy-R11.2-menu-app-0x10000.bin
           meteor/output/Snoopy-R11.2-partitions-0x8000.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
@@ -2217,7 +2395,7 @@ jobs:
     - name: Upload corresponding source and notices
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Source
+        name: Snoopy-R11.2-Menu-Source
         path: |
           meteor/src/
           meteor/platformio.ini
@@ -2229,7 +2407,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-diagnostics
+        name: Snoopy-R11.2-Menu-diagnostics
         path: |-
           meteor/build.log
           meteor/src/
