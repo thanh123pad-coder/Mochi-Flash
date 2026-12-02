@@ -1,4 +1,4 @@
-name: Build Mochi R5 Studio - compile fix
+name: Build Mochi R8 GIF and Audio
 permissions:
   contents: read
 jobs:
@@ -616,6 +616,7 @@ jobs:
         // Stream one row-major, MSB-first monochrome frame at a time from flash.
         static bool r4NextClip(bool sleep){
           r4ClosePlayback();int choices[3],n=0;for(int i=sleep?3:0;i<(sleep?6:3);i++)if(r4Known[i])choices[n++]=i;
+          if(!n&&sleep){for(int i=0;i<3;i++)if(r4Known[i])choices[n++]=i;}
           if(!n)return false;int slot=choices[esp_random()%n];if(n>1&&slot==r4LastSlot)for(int i=0;i<n;i++)if(choices[i]!=slot){slot=choices[i];break;}
           r4Playback=LittleFS.open(r4Path(slot),"r");r4Count=r4Check(r4Playback);if(!r4Count){r4ClosePlayback();return false;}r4Playing=slot;r4LastSlot=slot;r4Index=0;r4Due=millis();r4ClipStart=r4Due;return true;
         }
@@ -1011,7 +1012,7 @@ jobs:
             delay(1);return;
           }''')
         swap('    snprintf(b,sizeof(b),"Cham soc: %u",(unsigned)pet.careScore);display.drawStr(2,61,b);','    display.drawStr(2,61,"Giu: Studio WiFi");')
-        swap('    static animated_faces::Player player(0);','    if((pet.isSleeping||(int32_t)(snoopyMoodUntil-millis())<=0)&&r4DrawCustom(display,pet.isSleeping)){display.sendBuffer();return;}\n    static animated_faces::Player player(0);')
+        swap('    static animated_faces::Player player(0);','    if(r4DrawCustom(display,pet.isSleeping)){display.sendBuffer();return;}\n    static animated_faces::Player player(0);')
         swap('    if(mood!=lastMood||now-last>=4000){','    if(mood!=lastMood||now-last>=max(2000UL,400000UL/r4Speed)){')
         # Expressive original synthesized effects, not Huykhong's proprietary samples.
         swap('int16_t sample=(int16_t)(1700.0f*envelope*(sin(phase)+0.18*sin(phase*2)));', '''float t=(float)pos/max(1,samples);float vol=(float)r4Volume/100.0f;
@@ -1020,7 +1021,7 @@ jobs:
                         float wave=sinf(phase)+((r4Style==1)?0.34f:0.14f)*sinf(phase*2.0f);
                         if(r4Style==1)wave+=0.10f*sinf(phase*3.0f);
                         float contour=0.65f+0.35f*(1.0f-t);
-                        int16_t sample=(int16_t)(3600.0f*vol*envelope*contour*wave);''')
+                        int16_t sample=(int16_t)(9000.0f*vol*envelope*contour*wave);''')
         swap('phase+=6.28318530718*n.hz/rate;','phase+=6.28318530718*n.hz*bend/rate;')
         # Prevent flush between every note from cutting off the last DMA samples.
         s=s.replace('    i2s_zero_dma_buffer(I2S_NUM_0);\n  }\n}', '    // tx_desc_auto_clear supplies silence after the last queued samples.\n  }\n}',1)
@@ -1064,6 +1065,9 @@ jobs:
            if idx in (3,7):sig=.64*sig+.20*rng.uniform(-1,1)
            data.append(max(0,min(255,round(128+110*amp*env*sig))))
           data.extend([128]*80)
+         # Normalize each short effect to a controlled peak; retain its envelope.
+         peak=max(abs(v-128) for v in data)
+         if peak: data=[max(16,min(240,round(128+(v-128)*112/peak))) for v in data]
          header.append(f'static const uint8_t r5pcm{idx}[] PROGMEM = {{'+','.join(map(str,data))+'};')
         header.append('static const R5Sample r5Samples[] = {'+','.join('{r5pcm%d,sizeof(r5pcm%d)}'%(i,i) for i in range(len(patterns)))+'};')
         Path('src/mochi_pcm.h').write_text('\n'.join(header)+'\n')
@@ -1102,7 +1106,7 @@ jobs:
                 if(!settings.soundEnabled)break;
                 unsigned count=min(64U,a.len-off);
                 for(unsigned i=0;i<count;i++){
-                  int16_t v=(int16_t)(((int)pgm_read_byte(a.data+off+i)-128)*70*(int)r4Volume/100);
+                  int16_t v=(int16_t)(((int)pgm_read_byte(a.data+off+i)-128)*140*(int)r4Volume/100);
                   frames[i*4]=v;frames[i*4+1]=v;frames[i*4+2]=v;frames[i*4+3]=v;
                 }
                 size_t written=0;if(i2s_write(I2S_NUM_0,frames,count*4*sizeof(int16_t),&written,pdMS_TO_TICKS(100))!=ESP_OK)break;
@@ -1189,6 +1193,150 @@ jobs:
         p.write_text(s,encoding='utf-8')
         print('R5: custom-type declarations now precede automatic function prototypes.')
         PY
+    - name: R6 fix touch and WiFi access
+      working-directory: meteor
+      run: |
+        python - <<'PY'
+        from pathlib import Path
+        import re
+        p=Path('src/MeteorVirtualPetESP.ino')
+        s=p.read_text(encoding='utf-8')
+        def replace_once(text,old,new):
+            if text.count(old)!=1: raise ValueError('R6 anchor: '+old[:100])
+            return text.replace(old,new,1)
+        def replace_body(text,sig,code):
+            if text.count(sig)!=1: raise ValueError('R6 function: '+sig)
+            a=text.index(sig)+len(sig); b=a; depth=1
+            while b<len(text) and depth:
+                depth+=(text[b]=='{')-(text[b]=='}');b+=1
+            if depth: raise ValueError('R6 unclosed function')
+            return text[:a]+'\n'+code+'\n}'+text[b:]
+        # Separate hold-to-select from exit. A consumed press stays consumed until release.
+        controller=r'''  const unsigned long now=millis();
+          const bool raw=digitalRead(TOUCH_PIN)==HIGH;
+          snoopyPet=false;
+          if(snoopyKey && now-r3KeyTime>450)snoopyKey=0;
+          if(snoopyContext!=(int)currentMenu){
+            snoopyContext=(int)currentMenu;snoopyTaps=0;snoopyKey=0;
+            snoopyJump=false;snoopyDirection=false;
+            if(raw||snoopyStable)snoopySuppress=true;
+          }
+          const bool directGame=r3Game||currentMenu==MENU_JUMPING||currentMenu==MENU_PLAYING||currentMenu==MENU_CATCHING;
+          const bool inGame=r3Game||snoopyInGame();
+          if(raw!=snoopyRaw){snoopyRaw=raw;snoopyChanged=now;}
+          if(raw!=snoopyStable && now-snoopyChanged>=12){
+            snoopyStable=raw;
+            if(raw){
+              snoopyStarted=now;
+              if(!snoopySuppress&&!r4Active){
+                if(r3Game)r3Tap=true;
+                else if(currentMenu==MENU_JUMPING&&!jumpIsJumping)snoopyJump=true;
+                else if(currentMenu==MENU_PLAYING||currentMenu==MENU_CATCHING)snoopyDirection=!snoopyDirection;
+              }
+            }else if(snoopySuppress){snoopySuppress=false;snoopyTaps=0;}
+            else if(!r4Active&&!directGame){
+              if(now-snoopyStarted>=450){snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;snoopyTaps=0;}
+              else {if(snoopyTaps<3)snoopyTaps++;snoopyReleased=now;}
+            }
+          }
+          if(snoopyStable&&!snoopySuppress){
+            const unsigned long held=now-snoopyStarted;
+            if(r4Active){
+              if(held>=1500){snoopySuppress=true;snoopyTaps=0;snoopyKey=0;r4Stop();r6Home();}
+            }else if(inGame||currentMenu==MENU_EATING||currentMenu==MENU_CLEANING){
+              if(held>=1500){snoopySuppress=true;r6Home();}
+            }else if(currentMenu==MENU_SETUP){
+              if(held>=1500 && setupState==SETUP_NAME_CHAR){
+                snoopySuppress=true;snoopyTaps=0;snoopyKey=0;setupState=SETUP_NAME_CONFIRM;
+              }
+            }else if(held>=450){
+              snoopySuppress=true;snoopyTaps=0;snoopyKey=0;
+              if(currentMenu==MENU_MAIN&&snoopyFace){
+                if(r3Profile)r6OpenStudio();
+                else {snoopyFace=false;snoopyClock=false;r3Profile=false;}
+              }else {snoopyKey=BTN_SELECT_PIN;r3KeyTime=now;}
+            }
+          }
+          if(!snoopyStable&&!snoopySuppress&&!r4Active&&snoopyTaps&&now-snoopyReleased>=220){
+            const uint8_t taps=snoopyTaps;snoopyTaps=0;
+            if(taps>=3 && currentMenu!=MENU_SETUP && !inGame){
+              if(currentMenu==MENU_MAIN&&snoopyFace)r6OpenStudio();
+              else r6Home();
+            }else if(taps==1 || taps==2){
+              snoopyKey=taps==1?BTN_RIGHT_PIN:BTN_LEFT_PIN;r3KeyTime=now;
+            }
+          }'''
+        helpers=r'''static unsigned long r6WifiErrorUntil=0;
+        static void r6Home(){
+          r3Game=0;r3Tap=false;snoopyJump=false;snoopyTaps=0;snoopyKey=0;
+          currentMenu=MENU_MAIN;snoopyFace=true;snoopyClock=false;r3Profile=false;
+        }
+        static void r6OpenStudio(){
+          r6Home();
+          if(!r4Start())r6WifiErrorUntil=millis()+3000;
+          else r6WifiErrorUntil=0;
+        }
+        '''
+        s=replace_once(s,'static void snoopyPoll() {',helpers+'static void snoopyPoll() {')
+        s=replace_body(s,'static void snoopyPoll() {',controller)
+        s=replace_once(s,'  snoopyPoll();','''  snoopyPoll();
+          if(r6WifiErrorUntil && (int32_t)(r6WifiErrorUntil-millis())>0){
+            display.clearBuffer();display.setFont(u8g2_font_6x10_tf);
+            r4Text(display,2,16,"Lỗi bật WiFi");
+            r4Text(display,2,34,"Thử lại: chạm 3 lần");
+            display.sendBuffer();delay(10);return;
+          }''')
+        s=replace_once(s,'"WiFi: Mochi-R5"','"WiFi: Mochi-R6"')
+        s=replace_once(s,'"Giu 1.5s: thoat"','"Giữ 1.5s: thoát"')
+        s=replace_once(s,'"2x: EXP  Giu: Menu"','"2x:EXP 3x:WiFi"')
+        s=replace_once(s,'"Giữ: mở Studio"','"Giữ/3x: WiFi"')
+        s=replace_once(s,'pet.isSleeping?"Ngu":"MOCHI"','pet.isSleeping?"Ngu":"3x:WiFi"')
+        p.write_text(s,encoding='utf-8')
+        p=Path('src/mochi_local.h');s=p.read_text(encoding='utf-8')
+        s=replace_once(s,'WiFi.mode(WIFI_AP);if(!WiFi.softAP("Mochi-R5",r4Password,1,false,1)){WiFi.mode(WIFI_OFF);return false;}','''if(!WiFi.mode(WIFI_AP)){WiFi.mode(WIFI_OFF);return false;}
+          if(!WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0)) ||
+             !WiFi.softAP("Mochi-R6",r4Password,1,false,1)){WiFi.mode(WIFI_OFF);return false;}''')
+        p.write_text(s,encoding='utf-8')
+        print('R6: one-shot hold, triple-tap WiFi/home, explicit AP status and IP')
+        PY
+    - name: R7 single touch arcade
+      working-directory: meteor
+      run: |
+        python - <<'PY'
+        GAME_CODE='static const char* r7Names[]={"Flappy Bird","Né xe","Khủng long","Xếp khối","Phản xạ"};\nstatic const char* r7Hints[]={"Chạm để bay","Chạm đổi làn","Chạm để nhảy","Chạm để xếp","Chạm khi CÓ!"};\nstatic unsigned r7Best[5]={};\nstatic int r3Score=0,r7Lane=0,r7Enemy=0,r7Gap=36,r7BlockX=40,r7BlockW=48,r7TopX=0,r7Dir=1;\nstatic float r7X=130,r7Y=0,r7V=0;\nstatic unsigned long r7Tick=0,r7Since=0,r7Draw=0,r7Wait=0;\nstatic uint8_t r7Phase=0; // 0 guide, 1 play, 2 result\nstatic bool r7Passed=false,r7Record=false,r7Ready=false;\nstatic unsigned r7Reward=0;\nstatic void r5ReadRecords(){Preferences p;if(p.begin("mochi5",true)){\n const char* keys[]={"bird","car","dino","stack","react"};for(int i=0;i<5;i++)r7Best[i]=p.getUInt(keys[i],0);p.end();}}\nstatic void r3Start(uint8_t mode){\n if(mode<1||mode>5)return;\n r3Game=mode;r3Tap=false;r7Phase=0;r7Draw=0;r7Ready=false;r7Record=false;r3Score=0;r7Reward=0;\n r7X=130;r7Y=33;r7V=0;r7Lane=0;r7Enemy=random(2);r7Gap=36;r7Passed=false;\n r7BlockX=40;r7BlockW=48;r7TopX=0;r7Dir=1;r7Since=millis();r7Tick=r7Since;\n}\nstatic void r7Begin(unsigned long now){\n r7Phase=1;r7Tick=now;r7Since=now;r7Draw=0;\n if(r3Game==1)r7V=-1.6f;\n if(r3Game==2)r7X=1;\n if(r3Game==3){r7Y=0;r7X=126;}\n if(r3Game==5){r7Wait=random(1300,3500);r7X=0;}\n beepConfirm();\n}\nstatic void r7End(unsigned long now){\n r7Phase=2;r7Since=now;r7Ready=false;r3Tap=false;r7Draw=0;\n const unsigned score=(unsigned)max(0,r3Score);\n r7Reward=score?min(30U,2U+score*2U):0U;\n const int idx=r3Game-1;r7Record=score>r7Best[idx];\n if(r7Record){r7Best[idx]=score;const char* keys[]={"bird","car","dino","stack","react"};Preferences p;if(p.begin("mochi5",false)){p.putUInt(keys[idx],score);p.end();}}\n if(r7Reward){r3Award(r7Reward);pet.coins=min((int)pet.coins+(int)min(score,20U),MAX_COINS);petSave();}\n if(r7Record)beepGameWin();else beepHit();\n}\nstatic void r3Play(){\n const unsigned long now=millis();\n if(!snoopyStable)r7Ready=true;\n bool tap=r3Tap&&r7Ready;r3Tap=false;\n if(r7Phase==0){if(tap)r7Begin(now);}\n else if(r7Phase==2){if(tap&&now-r7Since>=300){r3Start(r3Game);return;}}\n else {\n  if(tap){\n   if(r3Game==1){r7V=-2.65f;beep(850,28);}\n   else if(r3Game==2){r7Lane^=1;beep(700,25);}\n   else if(r3Game==3&&r7Y<=0.01f){r7V=4.0f;beep(900,30);}\n   else if(r3Game==4){int l=max(r7BlockX,r7TopX),r=min(r7BlockX+r7BlockW,r7TopX+r7BlockW);\n    if(r-l<3)r7End(now);else {r7BlockX=l;r7BlockW=r-l;r3Score++;r7TopX=r7Dir>0?0:128-r7BlockW;r7Dir=-r7Dir;r7TopX=r7Dir>0?0:128-r7BlockW;beep(950,45);}}\n   else if(r3Game==5){if(now-r7Since<r7Wait){r3Score=0;r7End(now);}else{unsigned long ms=now-r7Since-r7Wait;r3Score=(int)(1000UL-min(1000UL,ms))/10;r7End(now);}}\n  }\n  if(r7Phase==1&&now-r7Tick>=20){\n   // Fixed-step physics; cap catch-up to avoid jumps after a slow OLED transfer.\n   int steps=min(3UL,(now-r7Tick)/20UL);r7Tick+=20UL*steps;if(now-r7Tick>60)r7Tick=now;\n   while(steps--&&r7Phase==1){\n    if(r3Game==1){\n     r7V=min(2.6f,r7V+0.105f);r7Y+=r7V;r7X-=min(1.75f,0.80f+r3Score*0.035f);\n     if(r7Y<14) {r7Y=14;r7V=0;}\n     if(r7Y>59||(r7X<28&&r7X+13>18&&(r7Y-3<r7Gap-17||r7Y+3>r7Gap+17)))r7End(now);\n     else if(r7X+13<18&&!r7Passed){r7Passed=true;r3Score++;beep(1100,35);}\n     if(r7X<-14){r7X=128;r7Gap=random(30,43);r7Passed=false;}\n    }else if(r3Game==2){\n     r7X+=min(2.1f,0.75f+r3Score*0.04f);\n     if(r7X+11>=49&&r7X<61&&r7Enemy==r7Lane)r7End(now);\n     else if(r7X>=62&&!r7Passed){r7Passed=true;r3Score++;beep(1100,35);}\n     if(r7X>76){r7X=0;r7Enemy=random(2);r7Passed=false;}\n    }else if(r3Game==3){\n     if(r7Y>0||r7V>0){r7Y+=r7V;r7V-=0.26f;if(r7Y<=0){r7Y=0;r7V=0;}}\n     r7X-=min(2.75f,1.25f+r3Score*0.06f);\n     if(r7X<27&&r7X+9>13&&r7Y<13)r7End(now);\n     else if(r7X+9<13&&!r7Passed){r7Passed=true;r3Score++;beep(1100,35);}\n     if(r7X<-12){r7X=128+random(0,30);r7Passed=false;}\n    }else if(r3Game==4){\n     r7TopX+=r7Dir*min(4,1+r3Score/4);if(r7TopX<=0){r7TopX=0;r7Dir=1;}if(r7TopX+r7BlockW>=128){r7TopX=128-r7BlockW;r7Dir=-1;}\n    }else if(r3Game==5&&now-r7Since>=r7Wait+1500){r3Score=0;r7End(now);}\n   }\n  }\n }\n if(r7Draw&&now-r7Draw<33)return;r7Draw=now;\n display.clearBuffer();display.setFont(u8g2_font_6x10_tf);display.setDrawColor(1);\n char b[32];\n if(r7Phase==0){r4Text(display,4,12,r7Names[r3Game-1]);display.drawHLine(0,15,128);r4Text(display,4,30,r7Hints[r3Game-1]);r4Text(display,4,47,"Chạm: bắt đầu");r4Text(display,4,62,"Giữ 1,5s: thoát");}\n else if(r7Phase==2){r4Text(display,4,10,r7Record?"Kỷ lục mới!":"Kết thúc");snprintf(b,sizeof(b),"Điểm %d | KL %u",r3Score,r7Best[r3Game-1]);r4Text(display,4,23,b);snprintf(b,sizeof(b),"+%u EXP",r7Reward);r4Text(display,4,36,b);r4Text(display,4,50,"Chạm: chơi lại");r4Text(display,4,63,"Giữ 1,5s: thoát");}\n else {\n  snprintf(b,sizeof(b),"Điểm: %d",r3Score);r4Text(display,2,9,b);display.drawHLine(0,11,128);\n  if(r3Game==1){int x=(int)r7X;int l=max(0,x),w=max(0,min(128,x+13)-l);if(w){display.drawBox(l,12,w,max(0,r7Gap-17-12));display.drawBox(l,r7Gap+17,w,64-(r7Gap+17));}int y=(int)r7Y;display.drawDisc(22,y,3);display.drawPixel(24,y-1);display.drawHLine(17,y+1,3);}\n  else if(r3Game==2){display.drawVLine(35,12,52);display.drawVLine(91,12,52);for(int y=12;y<64;y+=8)display.drawVLine(63,y,4);int x=44+27*r7Lane,ex=44+27*r7Enemy,y=(int)r7X;if(y>=12&&y<64)display.drawBox(ex,y,11,min(11,64-y));display.drawFrame(x,49,11,12);display.drawBox(x+3,51,5,4);}\n  else if(r3Game==3){int y=58-(int)r7Y;display.drawHLine(0,60,128);display.drawBox(14,y-12,10,8);display.drawBox(20,y-15,7,6);display.drawVLine(16,y-5,5);display.drawVLine(22,y-5,5);int x=(int)r7X;if(x>=0&&x<128)display.drawBox(x,46,min(9,128-x),14);}\n  else if(r3Game==4){display.drawBox(r7BlockX,49,r7BlockW,10);display.drawFrame(r7TopX,34,r7BlockW,10);display.drawHLine(0,61,128);}\n  else {r4Text(display,15,38,now-r7Since>=r7Wait?"CÓ! Chạm!":"Chờ tín hiệu...");}\n }\n display.sendBuffer();\n}\n'
+        from pathlib import Path
+        import re
+        p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text(encoding='utf-8')
+        def one(a,b):
+         global s
+         if s.count(a)!=1:raise ValueError('R7 anchor: '+a[:100])
+         s=s.replace(a,b,1)
+        def block(sig,new):
+         global s
+         if s.count(sig)!=1:raise ValueError('R7 function: '+sig)
+         a=s.index(sig)+len(sig);b=a;depth=1
+         while depth and b<len(s):
+          depth+=(s[b]=='{')-(s[b]=='}');b+=1
+         if depth:raise ValueError('R7 unclosed function')
+         s=s[:a]+'\n'+new+'\n}'+s[b:]
+        # Replace the entire custom game section, retaining all other R6 features.
+        a=s.index('static int r3Score=');b=s.index('void handleInput() {',a)
+        s=s[:a]+GAME_CODE+'\n'+s[b:]
+        one('const uint8_t GAME_COUNT = 10;','const uint8_t GAME_COUNT = 6;')
+        # Game menu in Vietnamese; old multi-button games remain in source but are not selectable.
+        block('void drawGameSelect() {',r"""  const char* names[]={"Flappy Bird","Né xe","Khủng long","Xếp khối","Phản xạ","Quay lại"};
+         display.clearBuffer();display.setFont(u8g2_font_6x10_tf);display.setDrawColor(1);
+         r4Text(display,2,10,"TRÒ CHƠI");display.drawHLine(0,12,128);
+         int start=max(0,min(3,(int)gameSelectIndex-1));
+         for(int i=0;i<3;i++){int j=start+i,y=25+i*12; if(j==gameSelectIndex){display.drawBox(0,y-9,128,11);display.setDrawColor(0);}r4Text(display,4,y,names[j]);display.setDrawColor(1);}
+         r4Text(display,2,63,"Chạm: tiếp | Giữ: OK");display.sendBuffer();""")
+        # Replace only the game selection switch, not the main menu.
+        m=re.search(r'switch\s*\(\s*gameSelectIndex\s*\)\s*\{[^{}]*\}',s)
+        if not m:raise ValueError('R7 select switch missing')
+        s=s[:m.start()]+'switch (gameSelectIndex) {\n case 0: case 1: case 2: case 3: case 4: r3Start(gameSelectIndex+1);break;\n default: currentMenu=MENU_MAIN;break;\n}'+s[m.end():]
+        p.write_text(s,encoding='utf-8')
+        print('R7: 5 single-touch games, guides, fixed step physics, scores and safe rewards')
+        PY
     - name: Build and check size
       working-directory: meteor
       run: |-
@@ -1205,8 +1353,8 @@ jobs:
         set -euo pipefail
         B=.pio/build/esp32-c3-devkitm-1
         mkdir -p output
-        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Mochi-R5-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
-        cp "$B/firmware.bin" output/Mochi-R5-update.bin
+        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Mochi-R8-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        cp "$B/firmware.bin" output/Mochi-R8-update.bin
         cp LICENSE output/
         git rev-parse HEAD > output/UPSTREAM-COMMIT.txt
         sha256sum output/*.bin > output/SHA256SUMS.txt
@@ -1215,18 +1363,18 @@ jobs:
         python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
     - uses: actions/upload-artifact@v4
       with:
-        name: Mochi-R5-Studio
+        name: Mochi-R8-Studio
         path: |
-          meteor/output/Mochi-R5-full.bin
+          meteor/output/Mochi-R8-full.bin
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
           meteor/output/*COMMIT*
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
       with:
-        name: Mochi-R5-Update-Only
+        name: Mochi-R8-Update-Only
         path: |
-          meteor/output/Mochi-R5-update.bin
+          meteor/output/Mochi-R8-update.bin
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
           meteor/output/*COMMIT*
@@ -1235,7 +1383,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: Mochi-R5-fix-diagnostics
+        name: Mochi-R8-diagnostics
         path: |-
           meteor/build.log
           meteor/src/
