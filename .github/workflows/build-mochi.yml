@@ -1,4 +1,4 @@
-name: Build Mochi R5 Studio - repaired
+name: Build Mochi R5 Studio - compile fix
 permissions:
   contents: read
 jobs:
@@ -1155,11 +1155,50 @@ jobs:
         p=Path('src/mochi_vi.h');s=p.read_text();s=replace(s,'{"Cham soc:","Chăm sóc:"}\n};','{"Cham soc:","Chăm sóc:"},\n{"Age:","Tuổi:"},\n{"Hunger:","Độ no:"},\n{"Happiness:","Vui:"},\n{"Hygiene:","Sạch:"},\n{"Energy:","Năng lượng:"},\n{"Name:","Tên:"},\n{"Time:","Giờ:"},\n{"Best:","Kỷ lục:"},\n{"High score:","Kỷ lục:"}\n};');p.write_text(s)
         print('R5: per-clip settings, original PCM effects, game replay, saved records, additional Vietnamese labels')
         PY
+    - name: Fix Arduino prototype ordering
+      working-directory: meteor
+      run: |
+        python - <<'PY'
+        from pathlib import Path
+        import re
+        p=Path('src/MeteorVirtualPetESP.ino')
+        s=p.read_text(encoding='utf-8')
+        # R3 introduced the first function before the original CastleState and MenuState definitions.
+        # Move both helpers below the original data definitions before PlatformIO creates prototypes.
+        pat=r'(?m)^static void r3Care\(\)\s*\{[^{}]*\}\s*static void r3Award\(unsigned n\)\s*\{[^{}]*\}'
+        matches=list(re.finditer(pat,s))
+        if len(matches)!=1: raise SystemExit(f'R5 prototype fix: expected 1 helper block, got {len(matches)}')
+        m=matches[0]; helpers=m.group(0)
+        s=s[:m.start()]+s[m.end():]
+        target='struct SnoopyNote {'
+        if s.count(target)!=1: raise SystemExit('R5 prototype fix: SnoopyNote anchor missing or ambiguous')
+        pos=s.index(target)
+        for typ in ('CastleState','PetState','MenuState'):
+            decl=re.search(r'\b(?:struct|enum)\s+'+typ+r'\s*\{',s)
+            if not decl or decl.start()>=pos: raise SystemExit('R5 prototype fix: type not defined before helpers: '+typ)
+        s=s[:pos]+helpers+'\n\n'+s[pos:]
+        # Keep the castle prototypes explicit, matching the original signatures.
+        # Place declarations after all type definitions, before calls and auto-generated prototypes.
+        pos=s.index('static void r3Care()')
+        declarations=[]
+        for name in ('initCastle','getLevelCost','getArmyCost','castleAttackUnits'):
+            found=re.findall(r'(?m)^((?:void|int)\s+'+name+r'\s*\([^{};]*\))\s*\{',s)
+            if len(found)!=1: raise SystemExit('R5 prototype fix: unexpected definition for '+name)
+            declarations.append(found[0]+';')
+        s=s[:pos]+'\n'.join(declarations)+'\n\n'+s[pos:]
+        p.write_text(s,encoding='utf-8')
+        print('R5: custom-type declarations now precede automatic function prototypes.')
+        PY
     - name: Build and check size
       working-directory: meteor
       run: |-
         set -euo pipefail
-        python -m platformio run -e esp32-c3-devkitm-1 2>&1 | tee build.log
+        if ! python -m platformio run -e esp32-c3-devkitm-1 2>&1 | tee build.log; then
+          echo '::group::Compiler errors (first 40)'
+          grep -n -m 40 -E 'fatal error:|error:' build.log || true
+          echo '::endgroup::'
+          exit 1
+        fi
     - name: Merge and package
       working-directory: meteor
       run: |
@@ -1199,7 +1238,7 @@ jobs:
         name: Mochi-R5-fix-diagnostics
         path: |-
           meteor/build.log
-          meteor/src/MeteorVirtualPetESP.ino
+          meteor/src/
           meteor/platformio.ini
         if-no-files-found: ignore
         retention-days: 3
