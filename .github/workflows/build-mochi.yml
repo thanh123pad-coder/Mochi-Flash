@@ -1,4 +1,4 @@
-name: Build Mochi R5 Studio
+name: Build Mochi R5 Studio - repaired
 permissions:
   contents: read
 jobs:
@@ -7,6 +7,7 @@ jobs:
     steps:
     - name: Fetch original MIT project
       run: |
+        set -euo pipefail
         git clone --depth 1 https://github.com/MLubocki/ESP32-Virtual-Pet-Tamagotchi-like.git meteor
         git -C meteor rev-parse HEAD
     - uses: actions/setup-python@v5
@@ -269,10 +270,38 @@ jobs:
         import re
         p = Path('src/MeteorVirtualPetESP.ino')
         s = p.read_text(encoding='utf-8')
+        def anchor_replace(src, old, new, label):
+            count=src.count(old)
+            if count==1:
+                return src.replace(old,new,1)
+            if count>1:
+                raise ValueError(f'{label}: ambiguous exact anchor ({count}): {old[:140]!r}')
+            # A fallback for C++ snippets, not HTML/JS: ignore layout and optional blank lines.
+            lex=re.compile(r'"(?:\\.|[^"\\])*"|\x27(?:\\.|[^\x27\\])*\x27|//[^\r\n]*|/\*[\s\S]*?\*/|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:\.[0-9]+)?|[^\s]')
+            tokens=list(lex.finditer(old))
+            if not tokens:
+                raise ValueError(f'{label}: empty anchor')
+            parts=[]
+            for t in tokens:
+                v=t.group()
+                if v.startswith('//') or v.startswith('/*'):
+                    parts.append(re.escape(v.strip()))
+                elif re.fullmatch(r'[A-Za-z_0-9]+',v):
+                    parts.append(r'(?<![A-Za-z_0-9])'+re.escape(v)+r'(?![A-Za-z_0-9])')
+                else:
+                    parts.append(re.escape(v))
+            pat=r'[ \t\r\n]*'.join(parts)
+            # Preserve leading/trailing whitespace constraints without insisting on exact indentation.
+            if old.startswith((' ','\t')): pat=r'(?m)^[ \t]*'+pat
+            matches=list(re.finditer(pat,src))
+            if len(matches)!=1:
+                raise ValueError(f'{label}: flexible anchor count={len(matches)}: {old[:140]!r}')
+            m=matches[0]
+            print(f'{label}: matched flexible anchor at source line {src.count(chr(10),0,m.start())+1}: {old[:70]!r}')
+            return src[:m.start()]+new+src[m.end():]
         def swap(a,b):
             global s
-            if s.count(a)!=1: raise ValueError('R3 anchor: '+a[:90])
-            s=s.replace(a,b,1)
+            s=anchor_replace(s,a,b,"R3")
         def body(sig,new):
             global s
             if s.count(sig)!=1: raise ValueError('R3 function: '+sig)
@@ -299,9 +328,14 @@ jobs:
         }''')
         swap('void petReset() {','void petReset() {\n  r3XP=0;')
         swap('preferences.putBytes("data", &pet, sizeof(pet));','preferences.putBytes("data", &pet, sizeof(pet));\n  preferences.putUInt("r3xp",r3XP);')
-        s,n=re.subn(r'(\bPetState\s+loaded\s*;\s*preferences\.getBytes\(\s*"data"\s*,\s*&loaded\s*,\s*sizeof\(\s*loaded\s*\)\s*\)\s*;)',r'\1\n  r3XP=min(4900UL,(unsigned long)preferences.getUInt("r3xp",0));',s); assert n==1, f'R3 petLoad anchor count: {n}'
+        # Match the pet-specific read, not the similarly named settings/upgrades loads.
+        pat=r'(?m)(\bPetState\s+loaded\s*;\s*preferences\s*\.\s*getBytes\s*\(\s*"data"\s*,\s*&\s*loaded\s*,\s*sizeof\s*\(\s*loaded\s*\)\s*\)\s*;)'
+        s,n=re.subn(pat,lambda m:m.group(1)+'\n  r3XP=min(4900UL,(unsigned long)preferences.getUInt("r3xp",0));',s)
+        if n!=1: raise ValueError(f'R3 petLoad: expected 1 match, got {n}')
         swap('pet.isAlive = false;\n      currentMenu = MENU_DEAD;\n      beepDeath();','r3Care();\n      petSave();')
-        swap('  initMeadow();\n\n  // Check if setup is needed','  if(!pet.isAlive||!pet.hunger||!pet.happiness||!pet.hygiene){r3Care();petSave();}\n  initMeadow();\n\n  // Check if setup is needed')
+        # Match the actual call, independent of setup comment and empty lines.
+        s,n=re.subn(r'(?m)^([ \t]*)initMeadow\s*\(\s*\)\s*;',lambda m:m.group(1)+'if(!pet.isAlive||!pet.hunger||!pet.happiness||!pet.hygiene){r3Care();petSave();}\n'+m.group(1)+'initMeadow();',s)
+        if n!=1: raise ValueError(f'R3 setup initMeadow: expected 1 match, got {n}')
         # Remove dangerous automatic reset branch entirely.
         s,n=re.subn(r'(?s)(if \(currentMenu == MENU_DEAD\) \{)\s*petReset\(\);.*?\breturn;\s*\}',r'\1\n      r3Care();petSave();currentMenu=MENU_MAIN;return;\n    }',s)
         if n!=1:raise ValueError('Death screen anchor')
@@ -315,10 +349,13 @@ jobs:
         s=s.replace('clampStat(pet.hygiene - 10)','clampStat(pet.hygiene - 1)')
         swap('pet.careScore += (pet.hunger + pet.happiness + pet.hygiene) / 3;', 'pet.careScore=min(65535UL,(unsigned long)pet.careScore+(pet.hunger+pet.happiness+pet.hygiene)/3);')
         # Require another deliberate double tap to confirm reset within this menu.
-        swap('      // YES - reset\n      petReset();', '''      static unsigned long resetArmed=0;
+        pat=r'(else\s+if\s*\(\s*currentMenu\s*==\s*MENU_CONFIRM_RESET\s*\)\s*\{)(?:\s|//[^\r\n]*)*?\bpetReset\s*\(\s*\)\s*;'
+        s,n=re.subn(pat,lambda m:m.group(1)+'''
+              static unsigned long resetArmed=0;
               if(!resetArmed||millis()-resetArmed>4000){resetArmed=millis();beepWarning();return;}
               resetArmed=0;
-              petReset();''')
+              petReset();''',s)
+        if n!=1: raise ValueError(f'R3 reset confirmation: expected 1 match, got {n}')
         # Audio, display, input. No pin changes.
         swap('display.begin();','display.begin();\n  display.setBusClock(400000);')
         swap('xQueueCreate(16,sizeof(SnoopyNote))','xQueueCreate(32,sizeof(SnoopyNote))')
@@ -413,7 +450,7 @@ jobs:
           }
           if(snoopyKey==BTN_RIGHT_PIN||snoopyPet){
             if(snoopyClock||r3Profile){snoopyClock=false;r3Profile=false;}
-            else{int old=pet.happiness;handleTouch();if(pet.happiness>old)r3Award(1);
+            else{int old=pet.happiness;handleTouch();if(pet.happiness>old){r3Award(1);petSave();}
               snoopyMoodUntil=millis()+4500;beep(650+random(250),75);beep(980+random(300),130);}
             snoopyKey=0;snoopyPet=false;
           }''')
@@ -461,17 +498,18 @@ jobs:
         }
         void handleInput() {''')
         # Reward/save only on actual care/game completion, not force-exit.
-        swap('  // Special updates','  MenuState r3Before=currentMenu;\n  // Special updates')
-        swap('  // Drawing\n  switch (currentMenu)',r'''  if(currentMenu==MENU_MAIN&&r3Before!=MENU_MAIN){
+        swap('if (currentMenu == MENU_PLAYING) {\n  updateGame();', 'MenuState r3Before=currentMenu;\n  if (currentMenu == MENU_PLAYING) {\n  updateGame();')
+        swap('switch (currentMenu) {\n    case MENU_MAIN: if(snoopyFace) snoopyDrawCompanion(); else drawMainScreen(); break;',r'''  if(currentMenu==MENU_MAIN&&r3Before!=MENU_MAIN){
             if(r3Before==MENU_EATING||r3Before==MENU_CLEANING||r3Before==MENU_PLAYING||r3Before==MENU_JUMPING||r3Before==MENU_MEMORY||r3Before==MENU_CATCHING||r3Before==MENU_QUIZ||r3Before==MENU_CASTLE||r3Before==MENU_SNAKE){r3Award(5);petSave();}
           }
           static unsigned long r3Draw=0;
           if(now-r3Draw<32){delay(1);return;}r3Draw=now;
           // Drawing
-          switch (currentMenu)''')
+          switch (currentMenu) {
+            case MENU_MAIN: if(snoopyFace) snoopyDrawCompanion(); else drawMainScreen(); break;''')
         swap('  updateClock();','  updateClock();\n  if(r3Game){r3Play();delay(1);return;}')
         s=s.replace('delay(2500);','delay(600);')
-        s,n=re.subn(r'(?m)^  delay\(20\);\s*\n\}\s*$', '  delay(1);\n}\n',s)
+        s,n=re.subn(r'(?m)^[ \t]*delay\s*\(\s*20\s*\)\s*;[ \t]*\r?\n[ \t]*\}[ \t\r\n]*$', '  delay(1);\n}\n',s)
         if n!=1: raise ValueError('Loop delay anchor')
         # Partial Vietnamese translations within the existing narrow display font.
         for a,b in {'SET NAME':'DAT TEN','SET TIME':'CAI GIO','STATISTICS':'TRANG THAI','SELECT GAME':'TRO CHOI','GAME OVER!':'KET THUC','GAME OVER':'KET THUC','Time':'Gio','Name':'Ten','Hunger':'Do no','Happiness':'Vui ve','Hygiene':'Ve sinh','Energy':'Nang luong','Type':'Giai doan','Mood':'Tam trang','Age':'Tuoi','>> Settings <<':'>> Cai dat <<','2. Jump':'2. T-Rex','3. Memory':'3. Ghi nho','4. Catch food':'4. Hung do an','5. Quiz':'5. Do vui','6. Castle':'6. Lau dai','7. Snake':'7. Ran','L/R:letter SEL:next':'1x:+ 2x:- Giu:OK','v:0.8.2-C3':'R3-beta'}.items():
@@ -917,10 +955,38 @@ jobs:
         from pathlib import Path
         import re
         p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text(encoding='utf-8')
+        def anchor_replace(src, old, new, label):
+            count=src.count(old)
+            if count==1:
+                return src.replace(old,new,1)
+            if count>1:
+                raise ValueError(f'{label}: ambiguous exact anchor ({count}): {old[:140]!r}')
+            # A fallback for C++ snippets, not HTML/JS: ignore layout and optional blank lines.
+            lex=re.compile(r'"(?:\\.|[^"\\])*"|\x27(?:\\.|[^\x27\\])*\x27|//[^\r\n]*|/\*[\s\S]*?\*/|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:\.[0-9]+)?|[^\s]')
+            tokens=list(lex.finditer(old))
+            if not tokens:
+                raise ValueError(f'{label}: empty anchor')
+            parts=[]
+            for t in tokens:
+                v=t.group()
+                if v.startswith('//') or v.startswith('/*'):
+                    parts.append(re.escape(v.strip()))
+                elif re.fullmatch(r'[A-Za-z_0-9]+',v):
+                    parts.append(r'(?<![A-Za-z_0-9])'+re.escape(v)+r'(?![A-Za-z_0-9])')
+                else:
+                    parts.append(re.escape(v))
+            pat=r'[ \t\r\n]*'.join(parts)
+            # Preserve leading/trailing whitespace constraints without insisting on exact indentation.
+            if old.startswith((' ','\t')): pat=r'(?m)^[ \t]*'+pat
+            matches=list(re.finditer(pat,src))
+            if len(matches)!=1:
+                raise ValueError(f'{label}: flexible anchor count={len(matches)}: {old[:140]!r}')
+            m=matches[0]
+            print(f'{label}: matched flexible anchor at source line {src.count(chr(10),0,m.start())+1}: {old[:70]!r}')
+            return src[:m.start()]+new+src[m.end():]
         def swap(a,b):
          global s
-         if s.count(a)!=1: raise ValueError('R4 anchor '+a[:100]+' ('+str(s.count(a))+')')
-         s=s.replace(a,b,1)
+         s=anchor_replace(s,a,b,"R4")
         swap('#include <Preferences.h>','#include <Preferences.h>\n#include "mochi_local.h"\n#include "mochi_vi.h"')
         swap('  loadSettings();\n  beep(523,150);','  loadSettings();\n  r4Init();\n  beep(523,150);')
         swap('  if(snoopyKey==BTN_SELECT_PIN){snoopyFace=false;', '''  if(snoopyKey==BTN_SELECT_PIN && r3Profile){snoopyKey=0;snoopyTaps=0;beepConfirm();r4Start();return;}
@@ -1091,7 +1157,9 @@ jobs:
         PY
     - name: Build and check size
       working-directory: meteor
-      run: python -m platformio run -e esp32-c3-devkitm-1
+      run: |-
+        set -euo pipefail
+        python -m platformio run -e esp32-c3-devkitm-1 2>&1 | tee build.log
     - name: Merge and package
       working-directory: meteor
       run: |
@@ -1124,6 +1192,17 @@ jobs:
           meteor/output/*NOTICE*
           meteor/output/*COMMIT*
         if-no-files-found: error
+    - name: Upload diagnostics if build fails
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: Mochi-R5-fix-diagnostics
+        path: |-
+          meteor/build.log
+          meteor/src/MeteorVirtualPetESP.ino
+          meteor/platformio.ini
+        if-no-files-found: ignore
+        retention-days: 3
 'on':
 - workflow_dispatch
 - push
