@@ -1,4 +1,4 @@
-name: Build Snoopy R11.2 QBIT Menu Fix
+name: Build Snoopy R11.2 Repair
 permissions:
   contents: read
 jobs:
@@ -8,7 +8,10 @@ jobs:
     - name: Fetch original MIT project
       run: |
         set -euo pipefail
-        git clone --depth 1 https://github.com/MLubocki/ESP32-Virtual-Pet-Tamagotchi-like.git meteor
+        git init meteor
+        git -C meteor fetch --depth 1 https://github.com/MLubocki/ESP32-Virtual-Pet-Tamagotchi-like.git 27be591fbb208dfd31537cc547a300da1ada9d90
+        git -C meteor checkout --detach FETCH_HEAD
+        test "$(git -C meteor rev-parse HEAD)" = 27be591fbb208dfd31537cc547a300da1ada9d90
         git -C meteor rev-parse HEAD
     - uses: actions/setup-python@v5
       with:
@@ -1549,6 +1552,18 @@ jobs:
         static bool snAP=false,snServer=false,snConnecting=false,snOnline=false,snManual=false,snTryStored=false;
         static uint32_t snAttempt=0,snConnectedAt=0,snRetryAt=0;
         static String snSSID,snPass,snStatus="Chưa kết nối";
+        static bool snPending=false;
+        static volatile uint8_t snReason=0;
+        static uint32_t snPendingAt=0;
+        static const char* snFailure(uint8_t reason){
+          switch(reason){
+            case 201:return "Không tìm thấy mạng 2,4 GHz. Kiểm tra tên mạng và sóng.";
+            case 202:case 15:case 204:return "Xác thực thất bại. Kiểm tra mật khẩu hoặc chế độ bảo mật WPA2/WPA3.";
+            case 203:return "Router từ chối liên kết. Kiểm tra cấu hình hoặc giới hạn thiết bị.";
+            case 200:return "Mất tín hiệu Wi-Fi. Thử ở gần router.";
+            default:return "Không kết nối được trong 45 giây. Kiểm tra sóng, bảo mật và DHCP.";
+          }
+        }
         static int snDefault=-1,snRendered=-1;
         static uint32_t snFrames=0,snPreviewAt=0;
         static bool snShowTools=false;
@@ -1601,20 +1616,40 @@ jobs:
           r4Server.on("/api/tools",HTTP_GET,[](){String j="{\"mode\":"+String(snTimer.mode)+",\"seconds\":"+String(snTimer.seconds())+",\"running\":"+(snTimer.running?"true":"false")+",\"focus\":"+String(snTimer.focus)+",\"rest\":"+String(snTimer.rest)+",\"countdown\":"+String(snTimer.countdown)+"}";r4Server.sendHeader("Cache-Control","no-store");r4Server.send(200,"application/json",j);});
           r4Server.on("/api/tools/config",HTTP_POST,[](){int f,b,c;if(!r4ReadNumber("focus",1,120,f)||!r4ReadNumber("rest",1,60,b)||!r4ReadNumber("countdown",1,999,c)){r4Reply(400,"Thời lượng không hợp lệ");return;}if(snTimer.running){r4Reply(409,"Tạm dừng bộ đếm trước khi đổi thời lượng");return;}Preferences p;if(!p.begin("snoopy11",false)){r4Reply(500,"Không lưu được");return;}bool ok=p.putUShort("focus",f)==2&&p.putUShort("rest",b)==2&&p.putUShort("countdown",c)==2;p.end();if(!ok){r4Reply(500,"Lỗi lưu");return;}snTimer.focus=f;snTimer.rest=b;snTimer.countdown=c;snTimer.choose(snTimer.mode,millis());r4Reply(200,"OK");});
 
-          r4Server.on("/api/network",HTTP_GET,[](){String j="{\"connected\":";j+=snOnline?"true":"false";j+=",\"ap\":";j+=snAP?"true":"false";j+=",\"ip\":\""+(snOnline?WiFi.localIP().toString():String("192.168.4.1"))+"\",\"status\":\""+snStatus+"\"}";r4Server.sendHeader("Cache-Control","no-store");r4Server.send(200,"application/json",j);});
+          r4Server.on("/api/network",HTTP_GET,[](){
+            StaticJsonDocument<768> d;d["connected"]=snOnline;d["ap"]=snAP;d["connecting"]=snConnecting;d["ip"]=snOnline?WiFi.localIP().toString():String("192.168.4.1");d["status"]=snStatus;d["reason"]=uint8_t(snReason);d["ssid"]=snOnline?WiFi.SSID():String("");d["band"]="2.4 GHz";d["version"]="R11.2 WiFi Fix";
+            String out;serializeJson(d,out);r4Server.sendHeader("Cache-Control","no-store");r4Server.send(200,"application/json",out);
+          });
+          r4Server.on("/api/network/scan",HTTP_POST,[](){
+            if(!snAP||r4Server.client().localIP()!=WiFi.softAPIP()){r4Reply(403,"Kết nối Wi-Fi Snoopy trước khi quét.");return;}
+            if(snConnecting){r4Reply(409,"Đang kết nối, hãy chờ.");return;}
+            if(WiFi.scanComplete()!=WIFI_SCAN_RUNNING){WiFi.scanDelete();int16_t result=WiFi.scanNetworks(true,false);if(result==WIFI_SCAN_FAILED){r4Reply(503,"Không bắt đầu được quét Wi-Fi");return;}}
+            r4Reply(202,"Đang quét Wi-Fi 2,4 GHz");
+          });
+          r4Server.on("/api/network/scan",HTTP_GET,[](){
+            if(!snAP||r4Server.client().localIP()!=WiFi.softAPIP()){r4Reply(403,"Kết nối Wi-Fi Snoopy trước khi quét.");return;}
+            int16_t n=WiFi.scanComplete();DynamicJsonDocument d(8192);d["scanning"]=n==WIFI_SCAN_RUNNING;d["failed"]=n==WIFI_SCAN_FAILED;JsonArray networks=d.createNestedArray("networks");
+            for(int i=0;i<n&&networks.size()<32;i++){
+              String name=WiFi.SSID(i);if(!name.length())continue;
+              JsonObject found;for(JsonObject item:networks){if(item["ssid"].as<String>()==name){found=item;break;}}
+              int rssi=WiFi.RSSI(i);if(!found.isNull()&&found["rssi"].as<int>()>=rssi)continue;
+              if(found.isNull())found=networks.createNestedObject();found["ssid"]=name;found["rssi"]=rssi;found["channel"]=WiFi.channel(i);found["secure"]=WiFi.encryptionType(i)!=WIFI_AUTH_OPEN;
+            }
+            String out;serializeJson(d,out);r4Server.sendHeader("Cache-Control","no-store");r4Server.send(200,"application/json",out);if(n>=0)WiFi.scanDelete();
+          });
           r4Server.on("/api/network/connect",HTTP_POST,[](){
             if(!snAP||r4Server.client().localIP()!=WiFi.softAPIP()){r4Reply(403,"Mở Wi-Fi Snoopy để thiết lập mạng.");return;}
             String ssid=r4Server.arg("ssid"),pass=r4Server.arg("password");
-            if(!ssid.length()||ssid.length()>32||pass.length()>63||(pass.length()>0&&pass.length()<8)){r4Reply(400,"Tên Wi-Fi hoặc mật khẩu không hợp lệ.");return;}
-            if(snConnecting){r4Reply(409,"Đang kết nối, hãy chờ.");return;}
-            if(snOnline){MDNS.end();snOnline=false;}WiFi.disconnect(false,false);snSSID=ssid;snPass=pass;snManual=true;snConnecting=true;snAttempt=millis();snStatus="Đang kết nối Wi-Fi";
-            WiFi.setAutoReconnect(false);WiFi.begin(snSSID.c_str(),snPass.c_str());r4Reply(202,"Đang kết nối. Giữ trang này mở.");
+            if(!ssid.length()||ssid.length()>32||pass.length()>63||(pass.length()>0&&pass.length()<8)){r4Reply(400,"Tên Wi-Fi tối đa 32 byte, mật khẩu WPA từ 8 đến 63 byte (mạng mở để trống).");return;}
+            if(snConnecting||WiFi.scanComplete()==WIFI_SCAN_RUNNING){r4Reply(409,"Đang quét hoặc kết nối, hãy chờ.");return;}
+            WiFi.scanDelete();if(snOnline){MDNS.end();snOnline=false;}WiFi.disconnect(false,false);snSSID=ssid;snPass=pass;snManual=true;snConnecting=true;snPending=true;snPendingAt=millis();snReason=0;snStatus="Đang chuẩn bị kết nối Wi-Fi";
+            r4Reply(202,"Đang kết nối. Nếu mất Wi-Fi Snoopy, kết nối lại rồi kiểm tra trạng thái.");
           });
           r4Server.on("/api/gif/default",HTTP_POST,[](){int i=r4Slot();if(i<0||!r4SlotCount(i)){r4Reply(404,"GIF chưa được lưu");return;}if(!snSelect(i)){r4Reply(500,"Không lưu được lựa chọn");return;}r9Preview=i;snPreviewAt=millis();r4Reply(200,"OK");});
           r4Server.on("/api/gif/auto",HTTP_POST,[](){if(!snSelect(-1)){r4Reply(500,"Không lưu được");return;}r9Preview=-1;r4Reply(200,"OK");});
 
           r4Server.on("/",HTTP_GET,[](){r4TouchWeb();r4Server.sendHeader("Cache-Control","no-store, max-age=0");r4Server.send_P(200,"text/html; charset=utf-8",MOCHI_PAGE);});
-          r4Server.on("/api/state",HTTP_GET,[](){r4TouchWeb();String j="{\"version\":\"Snoopy-R11.2-Dual\",\"defaultGif\":"+String(snDefault)+",\"renderedGif\":"+String(snRendered)+",\"renderedFrames\":"+String(snFrames)+",\"fs\":";j+=r4FS?"true":"false";j+=",\"audioReady\":";j+=r9AudioReady?"true":"false";j+=",\"soundOn\":";j+=r9SoundOn?"true":"false";j+=",\"customBytes\":"+String(r9CustomSize())+",\"preview\":"+String(r9Preview)+",\"speed\":"+String(r4Speed)+",\"volume\":"+String((unsigned)r4Volume)+",\"style\":"+String((unsigned)r4Style)+",\"total\":"+String(r4FS?LittleFS.totalBytes():0)+",\"used\":"+String(r4FS?LittleFS.usedBytes():0)+",\"slots\":[";for(int i=0;i<24;i++){if(i)j+=",";j+=String(r4SlotCount(i));}j+="],\"audioSlots\":[";for(int i=0;i<11;i++){if(i)j+=",";j+=String(r9CustomSize(i));}j+="],\"speeds\":[";for(int i=0;i<24;i++){if(i)j+=",";j+=String(r5Speeds[i]);}j+="],\"seconds\":"+String(r5Seconds)+",\"order\":"+String(r5Order)+"}";r4Server.send(200,"application/json",j);});
+          r4Server.on("/api/state",HTTP_GET,[](){r4TouchWeb();String j="{\"version\":\"Snoopy-R11.2-Dual\",\"resetReason\":"+String((int)esp_reset_reason())+",\"brownout\":"+String(esp_reset_reason()==ESP_RST_BROWNOUT?"true":"false")+",\"defaultGif\":"+String(snDefault)+",\"renderedGif\":"+String(snRendered)+",\"renderedFrames\":"+String(snFrames)+",\"fs\":";j+=r4FS?"true":"false";j+=",\"audioReady\":";j+=r9AudioReady?"true":"false";j+=",\"soundOn\":";j+=r9SoundOn?"true":"false";j+=",\"customBytes\":"+String(r9CustomSize())+",\"preview\":"+String(r9Preview)+",\"speed\":"+String(r4Speed)+",\"volume\":"+String((unsigned)r4Volume)+",\"style\":"+String((unsigned)r4Style)+",\"total\":"+String(r4FS?LittleFS.totalBytes():0)+",\"used\":"+String(r4FS?LittleFS.usedBytes():0)+",\"slots\":[";for(int i=0;i<24;i++){if(i)j+=",";j+=String(r4SlotCount(i));}j+="],\"audioSlots\":[";for(int i=0;i<11;i++){if(i)j+=",";j+=String(r9CustomSize(i));}j+="],\"speeds\":[";for(int i=0;i<24;i++){if(i)j+=",";j+=String(r5Speeds[i]);}j+="],\"seconds\":"+String(r5Seconds)+",\"order\":"+String(r5Order)+"}";r4Server.send(200,"application/json",j);});
           r4Server.on("/api/init",HTTP_POST,[](){if(r4FS){r4Reply(409,"Vùng GIF đã hoạt động");return;}r4FS=LittleFS.begin(true,"/littlefs",5,"spiffs");if(r4FS){r4Recover();r4Reply(200,"OK");}else r4Reply(500,"Không khởi tạo được vùng GIF");});
           r4Server.on("/api/config",HTTP_POST,[](){int a,b,c;if(!r4ReadNumber("speed",25,200,a)||!r4ReadNumber("volume",0,100,b)||!r4ReadNumber("style",0,2,c)){r4Reply(400,"Thông số không hợp lệ");return;}if(!r4ConfigSave(a,b,c)){r4Reply(500,"Không ghi được cài đặt vào flash");return;}r4Speed=a;r4Volume=b;r4Style=c;r4Due=millis();r4Reply(200,"OK");});
           r4Server.on("/api/clip",HTTP_POST,[](){int i=r4Slot(),v,t,o;if(i<0||!r4ReadNumber("speed",25,200,v)||!r4ReadNumber("seconds",2,30,t)||!r4ReadNumber("order",0,1,o)){r4Reply(400,"Thông số không hợp lệ");return;}Preferences p;if(!p.begin("mochi4",false)){r4Reply(500,"Không lưu được");return;}char k[8];snprintf(k,sizeof(k),"sp%d",i);bool ok=p.putUShort(k,v)==2;ok=(p.putUChar("rotate",t)==1)&&ok;ok=(p.putUChar("order",o)==1)&&ok;p.end();if(!ok){r4Reply(500,"Lỗi ghi bộ nhớ");return;}r5Speeds[i]=v;r5Seconds=t;r5Order=o;r4Due=millis();r4Reply(200,"OK");});
@@ -1655,24 +1690,38 @@ jobs:
          snAP=true;snDNS.start(53,"*",WiFi.softAPIP());snServe();r4TouchWeb();return true;
         }
         static void snCloseAP(){if(!snAP)return;snDNS.stop();WiFi.softAPdisconnect(false);snAP=false;WiFi.mode(WIFI_STA);}
-        static void snBoot(){
+        // Defer network startup so it does not overlap the startup animation/audio.
+        static bool snNetworkStarted=false,snBootPending=false;
+        static uint32_t snBootAt=0;
+        static void snNetworkStart(){
+         if(snNetworkStarted)return;snNetworkStarted=true;snBootPending=false;
          WiFi.persistent(false);WiFi.setHostname("snoopy");WiFi.setAutoReconnect(false);
+         WiFi.onEvent([](WiFiEvent_t event,WiFiEventInfo_t info){if(event==ARDUINO_EVENT_WIFI_STA_DISCONNECTED){uint8_t reason=info.wifi_sta_disconnected.reason;if(reason!=8)snReason=reason;}});
          if(snSSID.length()){WiFi.mode(WIFI_STA);WiFi.begin(snSSID.c_str(),snPass.c_str());snConnecting=true;snAttempt=millis();snStatus="Đang kết nối Wi-Fi";}
          else if(snOpenAP())snStatus="Thiết lập Wi-Fi lần đầu";
         }
-        static bool r4Start(){r4Init();if(!snOpenAP())return false;if(snOnline)snConnectedAt=millis();r4Active=true;r4TouchWeb();return true;}
+        static void snBoot(){
+         snBootAt=millis();
+         const esp_reset_reason_t reason=esp_reset_reason();
+         Serial.printf("Snoopy reset reason: %d\n",(int)reason);
+         if(reason==ESP_RST_BROWNOUT){snStatus="Reset do nguồn yếu; Wi-Fi chưa bật";snBootPending=false;}
+         else snBootPending=true;
+        }
+        static bool r4Start(){r4Init();snNetworkStart();if(!snOpenAP())return false;if(snOnline)snConnectedAt=millis();r4Active=true;r4TouchWeb();return true;}
         static void r4Stop(){r4Active=false;r9Preview=-1;r4ClosePlayback();} // exit OLED overlay only
         static void r4Tick(){
-         const uint32_t now=millis();
+         if(snBootPending&&uint32_t(millis()-snBootAt)>=8000UL)snNetworkStart();
          if(snAP)snDNS.processNextRequest();if(snServer)r4Server.handleClient();
-         bool online=WiFi.status()==WL_CONNECTED&&(!snConnecting||WiFi.SSID()==snSSID);
+         const uint32_t now=millis();
+         if(snPending&&uint32_t(now-snPendingAt)>=500){snPending=false;snAttempt=now;snReason=0;snStatus="Đang kết nối Wi-Fi 2,4 GHz";WiFi.setAutoReconnect(false);WiFi.begin(snSSID.c_str(),snPass.c_str());}
+         bool online=!snPending&&WiFi.status()==WL_CONNECTED&&(!snConnecting||WiFi.SSID()==snSSID);
          if(online&&!snOnline){
            snOnline=true;snConnecting=false;snConnectedAt=now;snStatus="Đã kết nối";snServe();MDNS.begin("snoopy");MDNS.addService("http","tcp",80);configTime(7*3600,0,"pool.ntp.org","time.google.com");
            if(snManual){Preferences p;if(p.begin("snoopy11",false)){bool ok=p.putString("ssid",snSSID)==snSSID.length();ok=(p.putString("pass",snPass)==snPass.length())&&ok;p.end();if(!ok)snStatus="Đã kết nối, lỗi lưu Wi-Fi";}else snStatus="Đã kết nối, lỗi lưu Wi-Fi";snManual=false;}
          }
-         if(!online&&snOnline){snOnline=false;MDNS.end();snStatus="Mất Wi-Fi, đang kết nối lại";snRetryAt=now;snConnecting=true;snAttempt=now;WiFi.reconnect();}
-         if(snConnecting&&!online&&now-snAttempt>=20000){snConnecting=false;snManual=false;WiFi.disconnect(false,false);snStatus="Không kết nối được. Kiểm tra mật khẩu.";snOpenAP();snRetryAt=now;}
-         if(snOnline&&snAP&&now-snConnectedAt>=30000&&!snConnecting){snCloseAP();r4Active=false;}
+         if(!online&&snOnline){snOnline=false;MDNS.end();snStatus="Mất Wi-Fi, đang kết nối lại";snRetryAt=now;snConnecting=true;snAttempt=now;snReason=0;WiFi.reconnect();}
+         if(snConnecting&&!snPending&&!online&&now-snAttempt>=45000UL){snConnecting=false;snManual=false;uint8_t reason=snReason;WiFi.disconnect(false,false);snStatus=snFailure(reason);snOpenAP();snRetryAt=now;}
+         if(snOnline&&snAP&&now-snConnectedAt>=60000UL&&!snConnecting&&WiFi.scanComplete()!=WIFI_SCAN_RUNNING){snCloseAP();r4Active=false;}
          if(r9Preview>=0&&now-snPreviewAt>=12000UL){r9Preview=-1;r4ClosePlayback();}
          if(r4Active&&!snConnecting&&now-r4Activity>300000UL)r4Stop();
          snWeatherTick(snOnline);
@@ -1701,7 +1750,7 @@ jobs:
         static const char MOCHI_PAGE[] PROGMEM = R"MOCHIPAGE(<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Snoopy Studio</title><style>*{box-sizing:border-box}body{background:#11151c;color:#edf1f6;font:16px system-ui;margin:0}main{max-width:680px;margin:auto;padding:20px}section{background:#1e2530;padding:16px;border-radius:16px;margin:14px 0}h1,h2{margin:0 0 12px}h2{font-size:18px}small,p{color:#bac6d6}label{display:block;margin:12px 0 6px}button,select,input{font:inherit}button,select,input[type=file]{max-width:100%;padding:10px;border:1px solid #536278;border-radius:9px;background:#303c50;color:white}button{cursor:pointer;margin:6px 4px 0 0}button:disabled{opacity:.5}input[type=range]{width:100%}canvas{width:100%;max-width:384px;image-rendering:pixelated;background:black;border:2px solid #536278;border-radius:8px;display:block;margin:auto}.status{white-space:pre-wrap;overflow-wrap:anywhere}#slots div{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #394555;padding:6px 0}.primary{background:#345e98}a{color:#9ec7ff}
         :root{color-scheme:dark;--accent:#f6c96b}body{background:#0b111c}main{max-width:860px;padding:20px}section{border:1px solid #26354a;background:#141e2e;box-shadow:0 8px 24px #0002}h1{font-size:30px;letter-spacing:-1px}h2{color:#f3f6ff}.primary,#wifiConnect{background:#f6c96b;color:#17202b;border-color:#f6c96b;font-weight:700}input:not([type=range]):not([type=checkbox]):not([type=file]),select{width:100%;padding:12px;background:#101a29;border:1px solid #35445b;border-radius:10px;color:white}button{min-height:44px}.pill{display:inline-block;background:#253752;color:#d6e4ff;padding:6px 12px;border-radius:30px;font-size:13px}.nav{display:flex;gap:7px;flex-wrap:wrap;margin:18px 0}.nav a{color:#e8efff;background:#253752;padding:10px 14px;border-radius:10px;text-decoration:none}.screen{font-size:14px;color:#d7e2ff;background:#0b111c;padding:12px;border-radius:10px}#msg{position:sticky;bottom:0;background:#172337;border:1px solid #35445b;padding:12px;border-radius:10px;z-index:4}html{scroll-behavior:smooth}
         </style><main><div class="pill" id="buildTag">Đang đọc phiên bản...</div><h1>Snoopy Studio</h1><p>Mochi: khuôn mặt động và GIF tùy chỉnh. Pet: thú nuôi toàn thân, độc lập với thư viện GIF.</p><p id="netStatus" class="screen">Đang kiểm tra Wi-Fi...</p><div class="nav"><a href="#network">Wi-Fi</a><a href="#gifLibrary">Hoạt ảnh</a><a href="#gifEdit">GIF mới</a><a href="#customize">Cài đặt</a><a href="#soundLibrary">Âm thanh</a><a href="#tools">Tiện ích</a><a href="#weather">Thời tiết</a></div>
-        <section id="weather"><h2>Thời tiết • OpenWeather</h2><p>API key cá nhân được lưu trong thiết bị, không đưa lên GitHub. Dữ liệu tải qua HTTPS khi có Internet.</p><label>API key (để trống nếu đã lưu)</label><input type="password" id="owkey" autocomplete="new-password" maxlength="64"><label>Vĩ độ</label><input id="owlat" type="number" min="-90" max="90" step="any"><label>Kinh độ</label><input id="owlon" type="number" min="-180" max="180" step="any"><button id="owSave">Lưu cấu hình</button><button id="owUpdate">Cập nhật</button><p class="screen" id="owState">Đang đọc...</p></section><section id="tools"><h2>Tiện ích học tập</h2><p>Tùy chỉnh thời lượng; giữ khi đang ở màn hình đồng hồ để mở tiện ích trên Snoopy.</p><label>Tập trung (phút)</label><input id="focusMin" type="number" min="1" max="120" value="25"><label>Nghỉ (phút)</label><input id="restMin" type="number" min="1" max="60" value="5"><label>Hẹn giờ (phút)</label><input id="countMin" type="number" min="1" max="999" value="5"><button id="toolsSave">Lưu thời lượng</button><button id="toolsRefresh">Đọc trạng thái</button><p id="toolsState"></p></section><section id="network"><h2>Thiết lập mạng gia đình</h2><p>Kết nối vào điểm phát Snoopy để đổi Wi-Fi. Chỉ hỗ trợ mạng 2,4 GHz. Không gửi mật khẩu lên máy chủ bên ngoài.</p><label>Tên Wi-Fi (SSID)</label><input id="wifiSSID" maxlength="32" autocomplete="off"><label>Mật khẩu Wi-Fi</label><input id="wifiPass" type="password" maxlength="63" autocomplete="new-password"><button id="wifiConnect">Kết nối Wi-Fi</button><p id="wifiInfo" aria-live="polite"></p><p>Đã kết nối? Chuyển điện thoại về mạng nhà, mở <a href="http://snoopy.local/">snoopy.local</a> hoặc địa chỉ IP ở trên.</p></section><p>Quản lý hoạt ảnh và âm thanh ngay trên thiết bị. Không cần Internet.</p><section id="gifLibrary"><h2>Bộ nhớ hoạt ảnh</h2><div id="slots">Đang đọc...</div><p id="space"></p><button id="format" hidden>Khởi tạo vùng GIF</button></section><section id="gifEdit"><h2>Thêm GIF</h2><label>Chọn vị trí</label><select id="slot"><option value="0">Bình thường 1</option><option value="1">Bình thường 2</option><option value="2">Bình thường 3</option><option value="3">Ngủ 1</option><option value="4">Ngủ 2</option><option value="5">Ngủ 3</option><option value="6">Bình thường 4</option><option value="7">Bình thường 5</option><option value="8">Bình thường 6</option><option value="9">Bình thường 7</option><option value="10">Bình thường 8</option><option value="11">Bình thường 9</option><option value="12">Bình thường 10</option><option value="13">Bình thường 11</option><option value="14">Bình thường 12</option><option value="15">Bình thường 13</option><option value="16">Bình thường 14</option><option value="17">Bình thường 15</option><option value="18">Ngủ 4</option><option value="19">Ngủ 5</option><option value="20">Ngủ 6</option><option value="21">Ngủ 7</option><option value="22">Ngủ 8</option><option value="23">Ngủ 9</option></select><label>Tệp GIF</label><input id="gif" type="file" accept="image/gif,.gif"><label><input id="invert" type="checkbox"> Đảo màu đen / trắng</label><label>Ngưỡng trắng <span id="threshText">128</span></label><input type="range" id="thresh" min="32" max="224" value="128"><canvas id="preview" width="128" height="64"></canvas><p id="info">Chọn GIF để xem trước.</p><button class="primary" id="upload" disabled>Lưu và chiếu lên OLED</button><button id="showSlot">Chiếu GIF đã lưu</button><button id="defaultGif">Đặt GIF làm thú cưng mặc định</button><button id="autoGif">Phát luân phiên</button><p class="screen" id="oledState">Chưa có xác nhận OLED</p><button id="stopPreview">Về màn hình Wi-Fi</button><p><small>Tối đa 120 khung / vị trí; GIF dài sẽ lấy 120 khung đầu. Giữ tỉ lệ ảnh, nền đen. Tệp GIF gốc tối đa 8 MB và 512×512.</small></p></section><section id="customize"><h2>Tùy chỉnh</h2><label>Tốc độ GIF <span id="speedText">1.00×</span></label><input type="range" id="speed" min="25" max="200" step="5" value="100"><label>Âm lượng <span id="volumeText">65%</span></label><input type="range" id="volume" min="0" max="100" value="65"><label>Kiểu âm thanh</label><select id="style"><option value="0">Mochi điện tử mềm</option><option value="1">Arcade vui nhộn</option><option value="2">Nhẹ nhàng</option></select><label>GIF đang chọn: tốc độ riêng <span id="clipText">1.00×</span></label><input type="range" id="clipSpeed" min="25" max="200" step="5" value="100"><label>Thời gian mỗi cảnh tối thiểu (giây)</label><input type="number" id="seconds" min="2" max="30" value="5"><label>Thứ tự luân phiên</label><select id="order"><option value="0">Ngẫu nhiên, không lặp liên tiếp</option><option value="1">Tuần tự</option></select><button id="clipSave">Lưu tốc độ GIF và luân phiên</button><label>Hiệu ứng thử</label><select id="effect"><option value="0">Mở màn - biến thể 1</option><option value="1">Vuốt ve - biến thể 1</option><option value="2">Xác nhận - biến thể 1</option><option value="3">Ăn uống - biến thể 1</option><option value="4">Nhảy - biến thể 1</option><option value="5">Thua game - biến thể 1</option><option value="6">Thắng game - biến thể 1</option><option value="7">Ngủ - biến thể 1</option><option value="8">Tiến hóa - biến thể 1</option><option value="9">Thức dậy - biến thể 1</option><option value="10">Mở màn - biến thể 2</option><option value="11">Vuốt ve - biến thể 2</option><option value="12">Xác nhận - biến thể 2</option><option value="13">Ăn uống - biến thể 2</option><option value="14">Nhảy - biến thể 2</option><option value="15">Thua game - biến thể 2</option><option value="16">Thắng game - biến thể 2</option><option value="17">Ngủ - biến thể 2</option><option value="18">Tiến hóa - biến thể 2</option><option value="19">Thức dậy - biến thể 2</option><option value="20">Mở màn - biến thể 3</option><option value="21">Vuốt ve - biến thể 3</option><option value="22">Xác nhận - biến thể 3</option><option value="23">Ăn uống - biến thể 3</option><option value="24">Nhảy - biến thể 3</option><option value="25">Thua game - biến thể 3</option><option value="26">Thắng game - biến thể 3</option><option value="27">Ngủ - biến thể 3</option><option value="28">Tiến hóa - biến thể 3</option><option value="29">Thức dậy - biến thể 3</option></select><button id="save">Lưu cài đặt chung</button><button id="test">Nghe thử trên loa</button><p id="audioState"></p><button id="soundOn">Bật âm thanh thú cưng</button><button id="soundOff">Tắt âm thanh thú cưng</button></section><section id="soundLibrary"><h2>Âm thanh riêng</h2><label>Gán theo hành động</label><select id="audioSlot"><option value="0">Mở màn</option><option value="1">Vuốt ve</option><option value="2">Xác nhận</option><option value="3">Ăn uống</option><option value="4">Nhảy</option><option value="5">Thua game</option><option value="6">Thắng game</option><option value="7">Ngủ</option><option value="8">Tiến hóa</option><option value="9">Thức dậy</option><option value="10">Âm thanh tự do (R9)</option></select><button id="audioDelete">Xóa âm thanh vị trí này</button><p id="audioLibrary"></p><p>Chọn WAV PCM 8/16-bit, tối đa 4 giây được lưu; chuyển đổi 8 kHz mono tự động. Không cần mạng.</p><input type="file" id="wav" accept=".wav,audio/wav"><button id="wavUpload">Lưu âm thanh</button><button id="wavPlay">Phát trên Mochi</button><p id="wavState"></p></section><p class="status" id="msg" role="status"></p></main><script>
+        <section id="weather"><h2>Thời tiết • OpenWeather</h2><p>API key cá nhân được lưu trong thiết bị, không đưa lên GitHub. Dữ liệu tải qua HTTPS khi có Internet.</p><label>API key (để trống nếu đã lưu)</label><input type="password" id="owkey" autocomplete="new-password" maxlength="64"><label>Vĩ độ</label><input id="owlat" type="number" min="-90" max="90" step="any"><label>Kinh độ</label><input id="owlon" type="number" min="-180" max="180" step="any"><button id="owSave">Lưu cấu hình</button><button id="owUpdate">Cập nhật</button><p class="screen" id="owState">Đang đọc...</p></section><section id="tools"><h2>Tiện ích học tập</h2><p>Tùy chỉnh thời lượng; giữ khi đang ở màn hình đồng hồ để mở tiện ích trên Snoopy.</p><label>Tập trung (phút)</label><input id="focusMin" type="number" min="1" max="120" value="25"><label>Nghỉ (phút)</label><input id="restMin" type="number" min="1" max="60" value="5"><label>Hẹn giờ (phút)</label><input id="countMin" type="number" min="1" max="999" value="5"><button id="toolsSave">Lưu thời lượng</button><button id="toolsRefresh">Đọc trạng thái</button><p id="toolsState"></p></section><section id="network"><h2>Thiết lập mạng gia đình</h2><p>Kết nối vào điểm phát Snoopy để đổi Wi-Fi. Chỉ hỗ trợ mạng 2,4 GHz. Không gửi mật khẩu lên máy chủ bên ngoài.</p><label>Wi-Fi 2,4 GHz gần đây</label><select id="wifiList"><option value="">Chọn mạng hoặc nhập thủ công</option></select><button id="wifiScan" type="button">Quét lại Wi-Fi</button><p id="scanStatus" aria-live="polite"></p><label>Tên Wi-Fi (SSID) — cũng dùng cho mạng ẩn</label><input id="wifiSSID" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"><label>Mật khẩu Wi-Fi</label><input id="wifiPass" type="password" maxlength="63" autocomplete="new-password" autocapitalize="none" spellcheck="false"><label><input type="checkbox" id="wifiShow"> Hiện mật khẩu</label><button id="wifiConnect">Kết nối Wi-Fi</button><p id="wifiInfo" aria-live="polite"></p><p>Đã kết nối? Chuyển điện thoại về mạng nhà, mở <a href="http://snoopy.local/">snoopy.local</a> hoặc địa chỉ IP ở trên.</p></section><p>Quản lý hoạt ảnh và âm thanh ngay trên thiết bị. Không cần Internet.</p><section id="gifLibrary"><h2>Bộ nhớ hoạt ảnh</h2><div id="slots">Đang đọc...</div><p id="space"></p><button id="format" hidden>Khởi tạo vùng GIF</button></section><section id="gifEdit"><h2>Thêm GIF</h2><label>Chọn vị trí</label><select id="slot"><option value="0">Bình thường 1</option><option value="1">Bình thường 2</option><option value="2">Bình thường 3</option><option value="3">Ngủ 1</option><option value="4">Ngủ 2</option><option value="5">Ngủ 3</option><option value="6">Bình thường 4</option><option value="7">Bình thường 5</option><option value="8">Bình thường 6</option><option value="9">Bình thường 7</option><option value="10">Bình thường 8</option><option value="11">Bình thường 9</option><option value="12">Bình thường 10</option><option value="13">Bình thường 11</option><option value="14">Bình thường 12</option><option value="15">Bình thường 13</option><option value="16">Bình thường 14</option><option value="17">Bình thường 15</option><option value="18">Ngủ 4</option><option value="19">Ngủ 5</option><option value="20">Ngủ 6</option><option value="21">Ngủ 7</option><option value="22">Ngủ 8</option><option value="23">Ngủ 9</option></select><label>Tệp GIF</label><input id="gif" type="file" accept="image/gif,.gif"><label><input id="invert" type="checkbox"> Đảo màu đen / trắng</label><label>Ngưỡng trắng <span id="threshText">128</span></label><input type="range" id="thresh" min="32" max="224" value="128"><canvas id="preview" width="128" height="64"></canvas><p id="info">Chọn GIF để xem trước.</p><button class="primary" id="upload" disabled>Lưu và chiếu lên OLED</button><button id="showSlot">Chiếu GIF đã lưu</button><button id="defaultGif">Đặt GIF làm thú cưng mặc định</button><button id="autoGif">Phát luân phiên</button><p class="screen" id="oledState">Chưa có xác nhận OLED</p><button id="stopPreview">Về màn hình Wi-Fi</button><p><small>Tối đa 120 khung / vị trí; GIF dài sẽ lấy 120 khung đầu. Giữ tỉ lệ ảnh, nền đen. Tệp GIF gốc tối đa 8 MB và 512×512.</small></p></section><section id="customize"><h2>Tùy chỉnh</h2><label>Tốc độ GIF <span id="speedText">1.00×</span></label><input type="range" id="speed" min="25" max="200" step="5" value="100"><label>Âm lượng <span id="volumeText">65%</span></label><input type="range" id="volume" min="0" max="100" value="65"><label>Kiểu âm thanh</label><select id="style"><option value="0">Mochi điện tử mềm</option><option value="1">Arcade vui nhộn</option><option value="2">Nhẹ nhàng</option></select><label>GIF đang chọn: tốc độ riêng <span id="clipText">1.00×</span></label><input type="range" id="clipSpeed" min="25" max="200" step="5" value="100"><label>Thời gian mỗi cảnh tối thiểu (giây)</label><input type="number" id="seconds" min="2" max="30" value="5"><label>Thứ tự luân phiên</label><select id="order"><option value="0">Ngẫu nhiên, không lặp liên tiếp</option><option value="1">Tuần tự</option></select><button id="clipSave">Lưu tốc độ GIF và luân phiên</button><label>Hiệu ứng thử</label><select id="effect"><option value="0">Mở màn - biến thể 1</option><option value="1">Vuốt ve - biến thể 1</option><option value="2">Xác nhận - biến thể 1</option><option value="3">Ăn uống - biến thể 1</option><option value="4">Nhảy - biến thể 1</option><option value="5">Thua game - biến thể 1</option><option value="6">Thắng game - biến thể 1</option><option value="7">Ngủ - biến thể 1</option><option value="8">Tiến hóa - biến thể 1</option><option value="9">Thức dậy - biến thể 1</option><option value="10">Mở màn - biến thể 2</option><option value="11">Vuốt ve - biến thể 2</option><option value="12">Xác nhận - biến thể 2</option><option value="13">Ăn uống - biến thể 2</option><option value="14">Nhảy - biến thể 2</option><option value="15">Thua game - biến thể 2</option><option value="16">Thắng game - biến thể 2</option><option value="17">Ngủ - biến thể 2</option><option value="18">Tiến hóa - biến thể 2</option><option value="19">Thức dậy - biến thể 2</option><option value="20">Mở màn - biến thể 3</option><option value="21">Vuốt ve - biến thể 3</option><option value="22">Xác nhận - biến thể 3</option><option value="23">Ăn uống - biến thể 3</option><option value="24">Nhảy - biến thể 3</option><option value="25">Thua game - biến thể 3</option><option value="26">Thắng game - biến thể 3</option><option value="27">Ngủ - biến thể 3</option><option value="28">Tiến hóa - biến thể 3</option><option value="29">Thức dậy - biến thể 3</option></select><button id="save">Lưu cài đặt chung</button><button id="test">Nghe thử trên loa</button><p id="audioState"></p><button id="soundOn">Bật âm thanh thú cưng</button><button id="soundOff">Tắt âm thanh thú cưng</button></section><section id="soundLibrary"><h2>Âm thanh riêng</h2><label>Gán theo hành động</label><select id="audioSlot"><option value="0">Mở màn</option><option value="1">Vuốt ve</option><option value="2">Xác nhận</option><option value="3">Ăn uống</option><option value="4">Nhảy</option><option value="5">Thua game</option><option value="6">Thắng game</option><option value="7">Ngủ</option><option value="8">Tiến hóa</option><option value="9">Thức dậy</option><option value="10">Âm thanh tự do (R9)</option></select><button id="audioDelete">Xóa âm thanh vị trí này</button><p id="audioLibrary"></p><p>Chọn WAV PCM 8/16-bit, tối đa 4 giây được lưu; chuyển đổi 8 kHz mono tự động. Không cần mạng.</p><input type="file" id="wav" accept=".wav,audio/wav"><button id="wavUpload">Lưu âm thanh</button><button id="wavPlay">Phát trên Mochi</button><p id="wavState"></p></section><p class="status" id="msg" role="status"></p></main><script>
         const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
         const names=["Bình thường 1", "Bình thường 2", "Bình thường 3", "Ngủ 1", "Ngủ 2", "Ngủ 3", "Bình thường 4", "Bình thường 5", "Bình thường 6", "Bình thường 7", "Bình thường 8", "Bình thường 9", "Bình thường 10", "Bình thường 11", "Bình thường 12", "Bình thường 13", "Bình thường 14", "Bình thường 15", "Ngủ 4", "Ngủ 5", "Ngủ 6", "Ngủ 7", "Ngủ 8", "Ngủ 9"];
         let frames=[],timer=0,gen=0,busy=false,clipSpeeds=Array(24).fill(100);
@@ -1725,11 +1774,14 @@ jobs:
 
         function showOLED(d){$('oledState').textContent=`GIF mặc định: ${d.defaultGif>=0?names[d.defaultGif]:'Luân phiên'} · OLED: ${d.renderedGif>=0?names[d.renderedGif]:'Chưa xác nhận'} · Khung đã gửi: ${d.renderedFrames||0}`;}
         async function confirmOLED(slot){let first=await(await req('/api/state')).json();for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,250));let d=await(await req('/api/state')).json();showOLED(d);if(d.renderedGif===slot&&d.renderedFrames!==first.renderedFrames)return;}throw Error('GIF đã lưu, nhưng chưa xác nhận khung mới trên OLED. Kiểm tra màn hình thiết bị.');}
-        async function network(){let d=await(await req('/api/network')).json();$('netStatus').textContent=d.status+' · '+d.ip;$('wifiInfo').textContent=d.connected?'Đã kết nối. Hãy mở snoopy.local hoặc http://'+d.ip:'Thiết lập bằng điểm phát Snoopy.';return d;}
-        $('wifiConnect').onclick=async()=>{if(busy)return;busy=true;try{let ssid=$('wifiSSID').value,password=$('wifiPass').value;await post('/api/network/connect',{ssid,password});$('wifiPass').value='';say('Đã gửi yêu cầu kết nối.');for(let i=0;i<25;i++){await new Promise(r=>setTimeout(r,1000));let d=await network();if(d.connected){say('Kết nối thành công. Chuyển về Wi-Fi nhà.');return;}if(d.status.startsWith('Không kết nối'))throw Error(d.status);}throw Error('Chưa kết nối. Kiểm tra Wi-Fi trên OLED.');}catch(e){say(e.message)}finally{busy=false}};
+        async function network(){let d=await(await req('/api/network')).json();$('netStatus').textContent=d.status+' · '+d.ip+(d.reason&&!d.connected?' · Mã '+d.reason:'');$('wifiInfo').textContent=d.connected?'Đã kết nối '+d.ssid+'. Hãy mở snoopy.local hoặc http://'+d.ip:'Thiết lập bằng điểm phát Snoopy.';return d;}
+        let scanning=false;
+        async function scanWiFi(){if(scanning||busy)return;scanning=true;$('wifiScan').disabled=true;$('wifiConnect').disabled=true;try{await post('/api/network/scan',{});$('scanStatus').textContent='Đang tìm Wi-Fi 2,4 GHz…';for(let i=0;i<30;i++){await new Promise(r=>setTimeout(r,700));let d=await(await req('/api/network/scan')).json();if(d.scanning)continue;if(d.failed)throw Error('Quét thất bại. Nhấn quét lại.');let list=$('wifiList');list.replaceChildren(new Option('Chọn mạng hoặc nhập thủ công',''));d.networks.sort((a,b)=>b.rssi-a.rssi);for(let n of d.networks)list.add(new Option(n.ssid+' · '+n.rssi+' dBm · Kênh '+n.channel+(n.secure?' · Có mật khẩu':' · Mạng mở'),n.ssid));$('scanStatus').textContent=d.networks.length?'Tìm thấy '+d.networks.length+' mạng 2,4 GHz':'Không thấy mạng 2,4 GHz. Kiểm tra router.';return;}throw Error('Quét quá thời gian. Thử lại.');}catch(e){$('scanStatus').textContent=e.message}finally{scanning=false;$('wifiScan').disabled=false;$('wifiConnect').disabled=false}}
+        $('wifiScan').onclick=scanWiFi;$('wifiList').onchange=()=>{if($('wifiList').value)$('wifiSSID').value=$('wifiList').value};$('wifiShow').onchange=()=>{$('wifiPass').type=$('wifiShow').checked?'text':'password'};
+        $('wifiConnect').onclick=async()=>{if(busy||scanning)return;busy=true;$('wifiConnect').disabled=true;$('wifiScan').disabled=true;try{let ssid=$('wifiSSID').value,password=$('wifiPass').value;await post('/api/network/connect',{ssid,password});$('wifiPass').value='';say('Đã gửi yêu cầu kết nối. Giữ kết nối với Snoopy.');for(let i=0;i<55;i++){await new Promise(r=>setTimeout(r,1000));let d;try{d=await network()}catch(e){continue}if(d.connected&&!d.connecting){say('Kết nối thành công. Chuyển về Wi-Fi nhà và mở snoopy.local hoặc '+d.ip);return;}if(!d.connecting)throw Error(d.status);}throw Error('Chưa đọc được kết quả. Kết nối lại Wi-Fi Snoopy, rồi tải lại trang để kiểm tra.');}catch(e){say(e.message)}finally{busy=false;$('wifiConnect').disabled=false;$('wifiScan').disabled=false}};
         $('defaultGif').onclick=async()=>{try{let i=+$('slot').value;await post('/api/gif/default',{slot:i});await confirmOLED(i);say('Đã đặt GIF mặc định.');}catch(e){say(e.message)}};
         $('autoGif').onclick=async()=>{try{await post('/api/gif/auto',{});await refresh();say('Đã bật luân phiên.')}catch(e){say(e.message)}};
-        network().catch(e=>say(e.message));
+        network().then(d=>{if(d.ap&&!d.connected&&!d.connecting)scanWiFi()}).catch(e=>say(e.message));
         async function toolsState(){let d=await(await req('/api/tools')).json();$('focusMin').value=d.focus;$('restMin').value=d.rest;$('countMin').value=d.countdown;$('toolsState').textContent=(['Chưa chọn','Pomodoro','Bấm giờ','Đếm ngược'][d.mode]||'')+' · '+d.seconds+' giây · '+(d.running?'Đang chạy':'Tạm dừng');}
         $('toolsRefresh').onclick=()=>toolsState().catch(e=>say(e.message));$('toolsSave').onclick=async()=>{try{await post('/api/tools/config',{focus:$('focusMin').value,rest:$('restMin').value,countdown:$('countMin').value});await toolsState();say('Đã lưu thời lượng trên thiết bị.')}catch(e){say(e.message)}};toolsState().catch(e=>say(e.message));
 
@@ -2303,10 +2355,325 @@ jobs:
           }
           display.sendBuffer();''')
         p.write_text(s,encoding='utf-8')
-        p=Path('src/mochi_local.h');s=p.read_text(encoding='utf-8');one('Snoopy-R11.2-Dual','Snoopy-R11.2-Menu');p.write_text(s,encoding='utf-8')
+        p=Path('src/mochi_local.h');s=p.read_text(encoding='utf-8');one('Snoopy-R11.2-Dual','Snoopy-R11.2-WiFi');p.write_text(s,encoding='utf-8')
         p=Path('src/mochi_page.h');s=p.read_text(encoding='utf-8');one('<h1>Snoopy Studio</h1>','<h1>Snoopy Studio</h1><p>OLED: giữ touch tại Mochi để mở menu; chạm kép mở đồng hồ; chạm ba lần về Mochi. Wi-Fi nằm trong menu.</p>');s=s.replace('Đặt GIF làm thú cưng mặc định','Đặt GIF làm Mochi mặc định');p.write_text(s,encoding='utf-8')
         print('Unified menu: Pet, Clock, Weather, Pomodoro, Stopwatch, Countdown, Wi-Fi, EXP, Home. QBIT sources unchanged.')
         SNOOPY_MENU_PY
+    - name: Suppress startup jingle after brownout
+      working-directory: meteor
+      run: |
+        python - <<'POWER_DIAG_PY'
+        from pathlib import Path
+        p=Path('src/MeteorVirtualPetESP.ino')
+        s=p.read_text(encoding='utf-8')
+        old='r5ReadRecords();\n  r5Effect(0);'
+        if s.count(old)!=1: raise RuntimeError('Power diagnostic: unexpected startup anchor')
+        s=s.replace(old,'r5ReadRecords();\n  if(esp_reset_reason()!=ESP_RST_BROWNOUT)r5Effect(0);',1)
+        p.write_text(s,encoding='utf-8')
+        POWER_DIAG_PY
+    - name: Isolate game loop and record reset trace
+      working-directory: meteor
+      run: |
+        cat > src/snoopy_game_trace.h <<'TRACE_HEADER'
+        #pragma once
+        #include <Arduino.h>
+        #include <esp_attr.h>
+        #include <esp_system.h>
+        // RTC retention is best effort: brownout or complete power loss may clear it.
+        struct SnGameTrace { uint32_t magic; uint32_t game; uint32_t stage; };
+        RTC_NOINIT_ATTR static volatile SnGameTrace snTrace;
+        static uint32_t snPreviousGame=0, snPreviousStage=0;
+        static inline void snGameTrace(uint32_t game,uint32_t stage){
+          if(snTrace.magic==0x534E4731UL&&snTrace.game==game&&snTrace.stage==stage)return;
+          snTrace.magic=0;snTrace.game=game;snTrace.stage=stage;snTrace.magic=0x534E4731UL;
+        }
+        static inline void snTraceBoot(){
+          const esp_reset_reason_t reason=esp_reset_reason();
+          if(reason!=ESP_RST_POWERON&&snTrace.magic==0x534E4731UL&&snTrace.game<=5&&snTrace.stage<=7){
+            snPreviousGame=snTrace.game;snPreviousStage=snTrace.stage;
+          }
+          Serial.printf("Snoopy boot: reason=%d previousGame=%lu previousStage=%lu\\n",(int)reason,(unsigned long)snPreviousGame,(unsigned long)snPreviousStage);
+          snGameTrace(0,0);
+        }
+        TRACE_HEADER
+        python - <<'GAME_STABILITY_PY'
+        from pathlib import Path
+        p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text(encoding='utf-8')
+        def once(text,a,b):
+            if text.count(a)!=1:raise RuntimeError('Game stability anchor '+repr(a[:100])+': '+str(text.count(a)))
+            return text.replace(a,b,1)
+        # Only the active game owns the OLED. Clear stale touch/preview state at entry.
+        s=once(s,'r3Game=mode;qbitPlaying=false;r3Tap=false;r7Phase=0;', '''r4Stop();snShowTools=false;snToolPage=0;
+          snoopyKey=0;snoopyTaps=0;snoopyJump=false;snoopySuppress=snoopyRaw||snoopyStable;
+          r3Game=mode;qbitPlaying=false;r3Tap=false;r7Phase=0;
+          snGameTrace(mode,1);''')
+        # Network and filesystem HTTP work are deferred until game exit; timer remains active.
+        s=once(s,'  r4Tick();\n  snTimer.tick(millis());','  if(!r3Game)r4Tick();\n  snTimer.tick(millis());')
+        s=once(s,'  if(r3Game){r3Play();delay(1);return;}','')
+        s=once(s,'  snoopyPoll();','''  snoopyPoll();
+          if(r3Game){
+            updateClock();
+            r3Play();
+            delay(1); // yield to FreeRTOS and the watchdog
+            return;
+          }
+          snGameTrace(0,0);''')
+        # A press consumed by menu selection cannot also trigger game exit.
+        # r7Ready is declared after snoopyPoll; existing suppression at entry is sufficient.
+        p.write_text(s,encoding='utf-8')
+        p=Path('src/qbit_adapter.h');s=p.read_text(encoding='utf-8')
+        s=once(s,'  display.setDrawColor(1);\n  if(r3Game==1){flappyEnter();','  snGameTrace(r3Game,2);\n  display.setDrawColor(1);\n  if(r3Game==1){flappyEnter();')
+        s=once(s,'  beepConfirm();\n}', '  snGameTrace(r3Game,3);\n  beepConfirm();\n}')
+        s=once(s,'    qbitDrawAt=now;\n    if(r3Game==1)flappyDrawFrame(now);','    qbitDrawAt=now;\n    snGameTrace(r3Game,4);\n    if(r3Game==1)flappyDrawFrame(now);')
+        s=once(s,'  bool over=false;uint32_t score=0;','  snGameTrace(r3Game,5);\n  bool over=false;uint32_t score=0;')
+        s=once(s,'    r7End(now); // update native high-score getter and save Pet rewards once','    snGameTrace(r3Game,6);\n    r7End(now); // update native high-score getter and save Pet rewards once')
+        s=once(s,'    display.setDrawColor(1);\n    if(r3Game==1)flappyDrawGameOver();','    snGameTrace(r3Game,7);\n    display.setDrawColor(1);\n    if(r3Game==1)flappyDrawGameOver();')
+        p.write_text(s,encoding='utf-8')
+        p=Path('src/mochi_local.h');s=p.read_text(encoding='utf-8')
+        s=once(s,'#include <esp_system.h>','#include <esp_system.h>\n#include <esp_attr.h>\n#include "snoopy_game_trace.h"')
+        s=once(s,'const esp_reset_reason_t reason=esp_reset_reason();','const esp_reset_reason_t reason=esp_reset_reason();\n         snTraceBoot();')
+        # Store prior game and stage in state; no API key, password, or other secrets.
+        anchor=r'\"defaultGif\":'
+        replacement=r'\"previousGame\":'+r'"+String(snPreviousGame)+",\"previousGameStage\":"+String(snPreviousStage)+",\"freeHeap\":"+String(ESP.getFreeHeap())+",\"defaultGif\":'
+        s=once(s,anchor,replacement)
+        s=once(s,'Snoopy-R11.2-WiFi','Snoopy-R11.2-Game-Stability')
+        p.write_text(s,encoding='utf-8')
+        print('Game lifecycle and reset trace installed. Original game source untouched.')
+        GAME_STABILITY_PY
+    - name: Final repair and host game regression tests
+      working-directory: meteor
+      run: |
+        python - <<'FINAL_REPAIR_PY'
+        from pathlib import Path
+        import re, hashlib, ast
+        p=Path('src/MeteorVirtualPetESP.ino');s=p.read_text(encoding='utf-8')
+        def once(t,a,b):
+            if t.count(a)!=1: raise RuntimeError('Final repair anchor '+repr(a[:100])+': '+str(t.count(a)))
+            return t.replace(a,b,1)
+        # The five games own touch input exclusively. No old menu events are executed in a game.
+        # All elapsed-time comparisons use unsigned wrap-safe subtraction.
+        controller=r'''struct SnArcInput {
+          uint8_t mode=0, phase=255;
+          bool raw=false, stable=false, gate=true, held=false, pressed=false;
+          uint32_t changed=0, downAt=0;
+          void reset(uint8_t m,uint8_t p,bool value,uint32_t now){
+            mode=m;phase=p;raw=stable=value;gate=value;held=pressed=false;changed=downAt=now;
+          }
+          // 0 none, 1 action, 2 exit. During QBIT play, stable touch edges go to native adapter.
+          uint8_t poll(uint8_t m,uint8_t p,bool value,uint32_t now){
+            if(m!=mode||p!=phase){reset(m,p,value,now);return 0;}
+            if(value!=raw){raw=value;changed=now;}
+            uint8_t event=0;
+            if(raw!=stable&&uint32_t(now-changed)>=12){
+              stable=raw;
+              if(stable){downAt=now;pressed=!gate;held=false;if(pressed&&p==1)event=1;}
+              else {
+                if(gate){gate=false;pressed=false;return 0;}
+                if(pressed&&!held&&p!=1)event=1;
+                pressed=false;
+              }
+            }
+            if(stable&&!gate&&pressed&&!held&&uint32_t(now-downAt)>=1500&&(p!=1||m>3)){
+              held=true;return 2;
+            }
+            return event;
+          }
+        };'''
+        Path('src/snoopy_arc_input.h').write_text('#pragma once\n#include <stdint.h>\n'+controller+'\n',encoding='utf-8')
+        s=once(s,'#include "snoopy_pet.h"','#include "snoopy_pet.h"\n#include "snoopy_arc_input.h"\nstatic void snPresent();')
+        # Keep original care state transitions and rewards; replace only the frame presentation.
+        # The QBIT modules are separate translation units and not touched by this replacement.
+        if s.count('display.sendBuffer();')<10: raise RuntimeError('Unexpected OLED presentation calls')
+        s=s.replace('display.sendBuffer();','snPresent();')
+        extra=r'''static SnArcInput snArcInput;
+        static void snArcTick(){
+          const uint32_t now=millis();
+          const bool value=digitalRead(TOUCH_PIN)==HIGH;
+          const uint8_t event=snArcInput.poll(r3Game,r7Phase,value,now);
+          snoopyStable=snArcInput.stable;snoopyRaw=snArcInput.raw;
+          r3Tap=(event==1);
+          snoopyKey=0;snoopyTaps=0;snoopyPet=false;
+          if(event==2){
+            // Original QBIT holds exit only on guide/result, never while ducking.
+            r6Home();snArcInput.reset(0,255,value,now);
+            snoopySuppress=value;snoopyStarted=now;snoopyChanged=now;
+            snGameTrace(0,0);return;
+          }
+          r3Play();
+        }
+        static void snPresent(){
+          static int lastCare=-1;
+          static uint32_t started=0;
+          const int care=(!r3Game&&!snShowTools&&!r4Active)?
+            (currentMenu==MENU_EATING?1:currentMenu==MENU_CLEANING?2:0):0;
+          if(care!=lastCare){lastCare=care;started=millis();}
+          if(care){
+            const unsigned frame=(uint32_t(millis()-started)/140)%8;
+            display.clearBuffer();display.setDrawColor(1);display.setBitmapMode(0);
+            display.setFont(u8g2_font_6x10_tf);
+            r4Text(display,2,10,care==1?"ĐANG ĂN":"ĐANG VỆ SINH");
+            if(care==1){
+              // Same full-body Pet as the room. Head/body dip and food particles animate.
+              const int dip=(frame==1||frame==2||frame==5||frame==6)?3:0;
+              display.drawXBMP(4,12+dip,88,42,snDog);
+              display.drawHLine(91,43,32);display.drawLine(91,43,96,54);
+              display.drawLine(122,43,117,54);display.drawHLine(96,54,22);
+              for(int i=0;i<4;i++)if((frame+i)%4!=0)display.drawDisc(99+i*5,41,1);
+              if(dip){display.drawPixel(91,35);display.drawPixel(93,38);}
+              r4Text(display,2,63,"Ngon quá!");
+            }else{
+              display.drawXBMP(17,12+(frame%2),88,42,snDog);
+              for(int i=0;i<6;i++){
+                int x=8+i*22;int y=13+(int)((i*11+32-frame*3)%36);
+                display.drawCircle(x,y,2+(i%3));
+              }
+              display.drawHLine(8,52,112);r4Text(display,2,63,"Sạch sẽ rồi!");
+            }
+          }
+          display.sendBuffer();
+        }
+        '''
+        # The game is now dispatched before any network/UI/audio timer work. Existing ordinary loop remains.
+        s=once(s,'void loop() {',extra+'\nvoid loop() {\n  if(r3Game){\n    snTimer.tick(millis());\n    snArcTick();\n    delay(1);\n    return;\n  }\n  if(snArcInput.mode){snArcInput.reset(0,255,digitalRead(TOUCH_PIN)==HIGH,millis());}\n')
+        # The old secondary dispatcher was added by Game Stability. Remove it, but avoid one frame of old UI when a game starts later in the loop.
+        old='''  if(r3Game){
+            updateClock();
+            r3Play();
+            delay(1); // yield to FreeRTOS and the watchdog
+            return;
+          }'''
+        # whitespace in .ino produced by heredoc varies: match only this uniquely tagged block.
+        pat=r'(?m)^[ \t]*if\(r3Game\)\{\s*updateClock\(\);\s*r3Play\(\);\s*delay\(1\);\s*// yield to FreeRTOS and the watchdog\s*return;\s*\}'
+        s,n=re.subn(pat,'  if(r3Game){delay(1);return;}',s)
+        if n!=1: raise RuntimeError('Expected old dispatch: '+str(n))
+        s=once(s,'else handleInput();','else handleInput();\n  if(r3Game){delay(1);return;}')
+        # Keep clock advancing while playing, but defer flash/network work until outside games.
+        # In case updateClock saves NVS, normal loop catches elapsed minutes after exit.
+        # Prevent allocating/loading custom sounds from LittleFS during games. Use the built-in effect instead.
+        s=once(s,'if(r9CustomSize(id)){File f=LittleFS.open(r10AudioPath(id),"r");','if(!r3Game && r9CustomSize(id)){File f=LittleFS.open(r10AudioPath(id),"r");')
+        # A score may be saved only once, only for a valid game. Protect array bounds and duplicate finish events.
+        s=once(s,'static void r7End(unsigned long now){','static void r7End(unsigned long now){\n if(r3Game<1||r3Game>5||r7Phase==2)return;')
+        # Do not start a new game with a pending touch from a held menu selection.
+        s=once(s,'snGameTrace(mode,1);','snGameTrace(mode,1);\n  snoopyKey=0;snoopyTaps=0;')
+        # Pet hatching is visual only; do not change age, save format, or evolution rules.
+        s=once(s,'const uint8_t* sprite=egg?snEgg:(pet.isSleeping?snDogSleep:snDog);','''static int snWasEgg=-1;static uint32_t snHatchAt=0;static bool snHatching=false;
+          if(snWasEgg==1&&!egg){snHatchAt=millis();snHatching=true;}
+          snWasEgg=egg?1:0;
+          if(snHatching&&uint32_t(millis()-snHatchAt)>=1600)snHatching=false;
+          const bool hatchShell=snHatching&&uint32_t(millis()-snHatchAt)<450;
+          const uint8_t* sprite=(egg||hatchShell)?snEgg:(pet.isSleeping?snDogSleep:snDog);''')
+        s=once(s,'display.drawXBMP(40,12,88,42,sprite);snRendered=-1;','''display.drawXBMP(40,12,88,42,sprite);snRendered=-1;
+          if(snHatching){if(hatchShell){display.setDrawColor(0);display.drawLine(75,24,83,29);display.drawLine(83,29,77,34);display.drawLine(77,34,86,39);display.setDrawColor(1);}else {display.drawPixel(43,19);display.drawPixel(121,16);display.drawPixel(44,45);}}''')
+        # Add Games as its own main-menu entry, independent of the pet state.
+        s=once(s,'"EXP / Tiến hóa","Về Mochi"};','"EXP / Tiến hóa","Trò chơi","Về Mochi"};')
+        s=once(s,'case 7: snToolPage=6;break;','''case 7: snToolPage=6;break;
+                    case 8: snShowTools=false;snToolPage=0;snoopyFace=false;snoopyClock=false;r3Profile=false;actionPlay();return;''')
+        # Make confirmed game re-entry visible to USB diagnostics without exposing credentials.
+        s=once(s,'r3Game=mode;qbitPlaying=false;r3Tap=false;r7Phase=0;','r3Game=mode;qbitPlaying=false;r3Tap=false;r7Phase=0;\n  Serial.printf("Snoopy game selected: %u heap=%lu\\n",(unsigned)mode,(unsigned long)ESP.getFreeHeap());')
+        p.write_text(s,encoding='utf-8')
+        # Replace the game-entry/retry handler only; native original C++ and sprites are untouched.
+        p=Path('src/qbit_adapter.h');s=p.read_text(encoding='utf-8')
+        s=once(s,'''    if(r3Tap&&r7Ready&&canStart)qbitPressSeen=true;
+            r3Tap=false;
+            if(qbitPressSeen&&!snoopyStable){qbitEnter(now);return;}''','''    const bool retry=r3Tap&&r7Ready&&canStart;
+            r3Tap=false;
+            if(retry){qbitEnter(now);return;}''')
+        # No extra custom sound or allocation on entry; native game's drawing stays byte-for-byte.
+        s=once(s,'  snGameTrace(r3Game,3);\n  beepConfirm();','  snGameTrace(r3Game,3);')
+        # Keep release/duck/flap/lane rules. Restore font/bitmap state before original modules draw.
+        s=once(s,'  display.setDrawColor(1);\n  if(r3Game==1){flappyEnter();','  display.setDrawColor(1);display.setBitmapMode(0);display.setFontMode(0);\n  if(r3Game==1){flappyEnter();')
+        p.write_text(s,encoding='utf-8')
+        # Do not reintroduce previous broken names. Show exact version in the live state.
+        p=Path('src/mochi_local.h');s=p.read_text(encoding='utf-8')
+        s=once(s,'Snoopy-R11.2-Game-Stability','Snoopy-R11.2-Repair')
+        s=s.replace('r9Preview>=0&&r4Known[r9Preview]','r9Preview>=0&&r9Preview<24&&r4Known[r9Preview]')
+        s=s.replace('snDefault>=0&&r4Known[snDefault]','snDefault>=0&&snDefault<24&&r4Known[snDefault]')
+        s=s.replace('if(!n&&r9Preview>=0)choices[n++]=r9Preview;','if(!n&&r9Preview>=0&&r9Preview<24&&r4Known[r9Preview])choices[n++]=r9Preview;')
+        p.write_text(s,encoding='utf-8')
+        print('Exclusive game input, native game retry, care presentation and menu repair installed')
+        FINAL_REPAIR_PY
+        set -euo pipefail
+        T=$(mktemp -d)
+        mkdir -p "$T/src"
+        cp src/snoopy_arc_input.h src/qbit_adapter.h "$T/src/"
+        cp -r src/qbit_games "$T/src/"
+        cat > "$T/Arduino.h" <<'SN_HOST_EOF'
+        #pragma once
+        #include <cstdint>
+        #include <cstring>
+        #include <cstdlib>
+        #include <cstdio>
+        #include <algorithm>
+        using std::min; using std::max;
+        #define PROGMEM
+        extern unsigned long fakeNow;
+        inline unsigned long millis(){return fakeNow;}
+        #define pgm_read_byte(x) (*(const uint8_t*)(x))
+        #define pgm_read_ptr(x) (*(x))
+        #define memcpy_P memcpy
+        SN_HOST_EOF
+        cat > "$T/U8g2lib.h" <<'SN_HOST_EOF'
+        #pragma once
+        #include <cstring>
+        static int u8g2_font_6x10_tr=0,u8g2_font_6x13_tr=0,u8g2_font_6x10_tf=0;
+        struct U8G2_SSD1306_128X64_NONAME_F_HW_I2C {
+         int sends=0;
+         void clearBuffer(){} void setDrawColor(int){} void setFont(int){} void setFontMode(int){} void setBitmapMode(int){} void sendBuffer(){sends++;}
+         int getStrWidth(const char*s){return std::strlen(s)*6;}
+         template<class... T> void drawPixel(T...){} template<class... T> void drawBox(T...){} template<class... T> void drawHLine(T...){} template<class... T> void drawVLine(T...){} template<class... T> void drawStr(T...){}
+        };
+        SN_HOST_EOF
+        cat > "$T/test.cpp" <<'SN_HOST_EOF'
+        #include <cassert>
+        #include <Arduino.h>
+        #include <U8g2lib.h>
+        #include "src/snoopy_arc_input.h"
+        unsigned long fakeNow=0;
+        U8G2_SSD1306_128X64_NONAME_F_HW_I2C display;
+        unsigned r7Best[5]={};uint8_t r3Game=0,r7Phase=0;int r3Score=0;bool r7Ready=false,r3Tap=false,qbitPlaying=false,snoopyStable=false,snoopySuppress=false;unsigned long r7Since=0,r7Draw=0;
+        const char* r7Names[]={"Bird","Car","Dino"};const char* r7Hints[]={"Fly","Lane","Duck"};
+        void beep(int,int){}void beepJump(){}void beepConfirm(){}void snGameTrace(unsigned,unsigned){}template<class T>void r4Text(T&,int,int,const char*){}
+        int ends=0;void r7End(unsigned long n){assert(r7Phase==1);++ends;r7Phase=2;r7Since=n;r7Ready=false;r3Tap=false;}
+        #include "src/qbit_adapter.h"
+        int main(){
+         SnArcInput c; c.reset(1,0,true,0); assert(c.poll(1,0,true,1600)==0);assert(c.poll(1,0,false,1601)==0);assert(c.poll(1,0,false,1613)==0);assert(c.poll(1,0,true,1650)==0);assert(c.poll(1,0,true,1662)==0);assert(c.poll(1,0,false,1680)==0);assert(c.poll(1,0,false,1692)==1);
+         c.reset(3,1,false,0);assert(c.poll(3,1,true,1)==0);assert(c.poll(3,1,true,13)==1);assert(c.poll(3,1,true,1800)==0);assert(c.poll(3,1,false,1810)==0);assert(c.poll(3,1,false,1822)==0);
+         c.reset(3,2,false,0);c.poll(3,2,true,1);c.poll(3,2,true,13);assert(c.poll(3,2,true,1513)==2);assert(c.poll(3,2,true,2000)==0);c.poll(3,2,false,2010);assert(c.poll(3,2,false,2022)==0);
+         c.reset(4,1,false,0);c.poll(4,1,true,1);assert(c.poll(4,1,true,13)==1);assert(c.poll(4,1,true,1513)==2);
+         c.reset(1,0,false,0xfffffff0u);c.poll(1,0,true,0xfffffff5u);assert(c.poll(1,0,true,2)==0);c.poll(1,0,false,10);assert(c.poll(1,0,false,22)==1);
+         for(int mode=1;mode<=3;mode++){
+          r3Game=mode;r7Phase=0;r7Draw=0;r7Ready=false;r3Tap=false;qbitPlaying=false;snoopyStable=false;fakeNow+=100;
+          qbitFrame(fakeNow);r3Tap=true;qbitFrame(++fakeNow);assert(r7Phase==1&&qbitPlaying);
+          // Exercise actual native frame, tick and collision paths; no synthesized game physics.
+          for(int i=0;i<20000&&r7Phase==1;i++){fakeNow+=25;qbitFrame(fakeNow);}
+          assert(r7Phase==2&&!qbitPlaying);int count=ends;
+          fakeNow+=1501;qbitFrame(fakeNow);assert(ends==count);r3Tap=true;qbitFrame(++fakeNow);assert(r7Phase==1&&qbitPlaying);
+         }
+         printf("PASS: touch, timer wrap, QBIT start/tick/game-over/retry, %d frames\n",display.sends);
+        }
+        SN_HOST_EOF
+        cp "$T/Arduino.h" "$T/pgmspace.h"
+        for d in "$T"/src/qbit_games/*/; do
+          cat > "$d/app_state.h" <<'SN_HOST_EOF'
+        #pragma once
+        #include <Arduino.h>
+        #include <U8g2lib.h>
+        extern U8G2_SSD1306_128X64_NONAME_F_HW_I2C display;
+        #define u8g2 display
+        SN_HOST_EOF
+          cat > "$d/settings.h" <<'SN_HOST_EOF'
+        #pragma once
+        #include <Arduino.h>
+        uint32_t getFlappyHighScore();uint32_t getCarHighScore();uint32_t getTrexHighScore();
+        SN_HOST_EOF
+          cat > "$d/display_helpers.h" <<'SN_HOST_EOF'
+        #pragma once
+        inline void rotateBuffer180() {}
+        SN_HOST_EOF
+        done
+        g++ -std=c++17 -g -fsanitize=address,undefined -I"$T" "$T/test.cpp" "$T"/src/qbit_games/*/*.cpp -o "$T/test"
+        ASAN_OPTIONS=detect_leaks=0 "$T/test"
+        rm -rf "$T"
     - name: Configure 4MB single-app flash layout
       working-directory: meteor
       run: |
@@ -2357,8 +2724,8 @@ jobs:
         assert (b/'firmware.bin').stat().st_size<=0x280000,'Application does not fit'
         print('Verified generated partition table and application size:',entries)
         CHECK_PARTITIONS
-        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-menu-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
-        cp "$B/firmware.bin" output/Snoopy-R11.2-menu-app-0x10000.bin
+        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-repair-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        cp "$B/firmware.bin" output/Snoopy-R11.2-repair-app-0x10000.bin
         cp "$B/partitions.bin" output/Snoopy-R11.2-partitions-0x8000.bin
         cp snoopy_partitions.csv output/
         printf '%s\n' 'FULL: flash full.bin at 0x0; may overwrite NVS/settings. Back up first.' 'MIGRATION: only from standard default.csv layout; flash BOTH partitions-0x8000.bin and app-0x10000.bin at their indicated offsets, no erase-all. Back up first.' 'No OTA slot; subsequent updates use USB.' > output/FLASH-README.txt
@@ -2373,9 +2740,9 @@ jobs:
         python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Menu-Full
+        name: Snoopy-R11.2-Repair-Full
         path: |
-          meteor/output/Snoopy-R11.2-menu-full.bin
+          meteor/output/Snoopy-R11.2-repair-full.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
@@ -2383,9 +2750,9 @@ jobs:
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Menu-Update
+        name: Snoopy-R11.2-Repair-Update
         path: |
-          meteor/output/Snoopy-R11.2-menu-app-0x10000.bin
+          meteor/output/Snoopy-R11.2-repair-app-0x10000.bin
           meteor/output/Snoopy-R11.2-partitions-0x8000.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
@@ -2395,7 +2762,7 @@ jobs:
     - name: Upload corresponding source and notices
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Menu-Source
+        name: Snoopy-R11.2-Repair-Source
         path: |
           meteor/src/
           meteor/platformio.ini
@@ -2407,7 +2774,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Menu-diagnostics
+        name: Snoopy-R11.2-Repair-diagnostics
         path: |-
           meteor/build.log
           meteor/src/
