@@ -1,4 +1,4 @@
-name: Build Snoopy R11.2 Repair
+name: Build Snoopy R11.2 AP Recovery
 permissions:
   contents: read
 jobs:
@@ -2674,6 +2674,59 @@ jobs:
         g++ -std=c++17 -g -fsanitize=address,undefined -I"$T" "$T/test.cpp" "$T"/src/qbit_games/*/*.cpp -o "$T/test"
         ASAN_OPTIONS=detect_leaks=0 "$T/test"
         rm -rf "$T"
+    - name: Recover Snoopy access point and local setup
+      working-directory: meteor
+      run: |
+        python - <<'AP_RECOVERY_PY'
+        from pathlib import Path
+        
+        def once(s,a,b):
+            n=s.count(a)
+            if n!=1: raise RuntimeError(f'WiFi recovery anchor {a[:90]!r}: {n}')
+            return s.replace(a,b,1)
+        
+        def patch_header(s):
+            s=once(s,'static bool snOpenAP(){\n if(snAP)return true;\n WiFi.mode(WIFI_AP_STA);\n if(!WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0)))return false;\n if(!WiFi.softAP("Snoopy",r4Password,1,false,2))return false;\n snAP=true;snDNS.start(53,"*",WiFi.softAPIP());snServe();r4TouchWeb();return true;\n}', '''static bool snAPHealthy(){
+         return (WiFi.getMode()==WIFI_AP || WiFi.getMode()==WIFI_AP_STA) && WiFi.softAPIP()==IPAddress(192,168,4,1);
+        }
+        static bool snOpenAP(){
+         if(snAP && snAPHealthy())return true;
+         snDNS.stop();snAP=false;
+         if(!WiFi.mode(WIFI_AP_STA)){snStatus="Lỗi chế độ AP";Serial.println("Snoopy AP: mode failed");return false;}
+         if(!WiFi.softAPConfig(IPAddress(192,168,4,1),IPAddress(192,168,4,1),IPAddress(255,255,255,0))){snStatus="Lỗi cấu hình IP AP";Serial.println("Snoopy AP: IP config failed");return false;}
+         if(!WiFi.softAP("Snoopy",r4Password,1,false,4)){snStatus="Lỗi khởi tạo AP";Serial.println("Snoopy AP: softAP failed");return false;}
+         snAP=true;snDNS.start(53,"*",WiFi.softAPIP());snServe();r4TouchWeb();
+         Serial.printf("Snoopy AP ready: %s, heap=%lu\\n",WiFi.softAPIP().toString().c_str(),(unsigned long)ESP.getFreeHeap());return true;
+        }''')
+            s=once(s,'static bool r4Start(){r4Init();snNetworkStart();if(!snOpenAP())return false;if(snOnline)snConnectedAt=millis();r4Active=true;r4TouchWeb();return true;}','''static bool r4Start(){
+         r4Init();snNetworkStart();
+         // Explicit setup request always opens the local setup AP, even with stale STA state.
+         // Stored credentials in Preferences are NOT erased.
+         snBootPending=false;snPending=false;snConnecting=false;snManual=false;
+         WiFi.setAutoReconnect(false);
+         if(snOnline)MDNS.end();snOnline=false;
+         WiFi.scanDelete();WiFi.disconnect(false,false);
+         snDNS.stop();WiFi.softAPdisconnect(false);snAP=false;
+         if(!snOpenAP())return false;
+         snStatus="Thiết lập Wi-Fi Snoopy";r4Active=true;r4TouchWeb();return true;
+        }''')
+            # Retry AP initialization after boot failure without turning on radio after brownout.
+            s=once(s,'if(snBootPending&&uint32_t(millis()-snBootAt)>=8000UL)snNetworkStart();','''if(snBootPending&&uint32_t(millis()-snBootAt)>=8000UL)snNetworkStart();
+         if(snNetworkStarted && !snOnline && !snConnecting && !snPending && (!snAP || !snAPHealthy()) && uint32_t(millis()-snRetryAt)>=10000UL){snRetryAt=millis();snOpenAP();}''')
+            s=once(s,'MDNS.begin("snoopy");MDNS.addService("http","tcp",80);','if(MDNS.begin("snoopy")){MDNS.addService("http","tcp",80);}else {snStatus="Đã kết nối; dùng địa chỉ IP";Serial.println("Snoopy mDNS: failed; use IP");}')
+            s=once(s,'d["version"]="R11.2 WiFi Fix"','d["version"]="R11.2 AP Recovery"')
+            s=s.replace('Snoopy-R11.2-Repair','Snoopy-R11.2-AP-Recovery')
+            return s
+        
+        def patch_menu(s):
+            return once(s,'''if(snOnline){r6Home();r4Active=true;r4TouchWeb();}
+                  else r6OpenStudio();''','''r6OpenStudio();''')
+        
+        if __name__=='__main__':
+            p=Path('src/mochi_local.h');p.write_text(patch_header(p.read_text(encoding='utf-8')),encoding='utf-8')
+            p=Path('src/MeteorVirtualPetESP.ino');p.write_text(patch_menu(p.read_text(encoding='utf-8')),encoding='utf-8')
+            print('AP recovery: explicit setup route, AP health check, retry, and mDNS result installed.')
+        AP_RECOVERY_PY
     - name: Configure 4MB single-app flash layout
       working-directory: meteor
       run: |
@@ -2724,8 +2777,8 @@ jobs:
         assert (b/'firmware.bin').stat().st_size<=0x280000,'Application does not fit'
         print('Verified generated partition table and application size:',entries)
         CHECK_PARTITIONS
-        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-repair-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
-        cp "$B/firmware.bin" output/Snoopy-R11.2-repair-app-0x10000.bin
+        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-ap-recovery-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
+        cp "$B/firmware.bin" output/Snoopy-R11.2-ap-recovery-app-0x10000.bin
         cp "$B/partitions.bin" output/Snoopy-R11.2-partitions-0x8000.bin
         cp snoopy_partitions.csv output/
         printf '%s\n' 'FULL: flash full.bin at 0x0; may overwrite NVS/settings. Back up first.' 'MIGRATION: only from standard default.csv layout; flash BOTH partitions-0x8000.bin and app-0x10000.bin at their indicated offsets, no erase-all. Back up first.' 'No OTA slot; subsequent updates use USB.' > output/FLASH-README.txt
@@ -2740,9 +2793,9 @@ jobs:
         python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Repair-Full
+        name: Snoopy-R11.2-AP-Recovery-Full
         path: |
-          meteor/output/Snoopy-R11.2-repair-full.bin
+          meteor/output/Snoopy-R11.2-ap-recovery-full.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
@@ -2750,9 +2803,9 @@ jobs:
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Repair-Update
+        name: Snoopy-R11.2-AP-Recovery-Update
         path: |
-          meteor/output/Snoopy-R11.2-repair-app-0x10000.bin
+          meteor/output/Snoopy-R11.2-ap-recovery-app-0x10000.bin
           meteor/output/Snoopy-R11.2-partitions-0x8000.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
@@ -2762,7 +2815,7 @@ jobs:
     - name: Upload corresponding source and notices
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Repair-Source
+        name: Snoopy-R11.2-AP-Recovery-Source
         path: |
           meteor/src/
           meteor/platformio.ini
@@ -2774,7 +2827,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-Repair-diagnostics
+        name: Snoopy-R11.2-AP-Recovery-diagnostics
         path: |-
           meteor/build.log
           meteor/src/
