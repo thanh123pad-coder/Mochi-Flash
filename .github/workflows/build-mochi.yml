@@ -1,4 +1,4 @@
-name: Build Snoopy R11.2 LAN Build Fix
+name: Snoopy R11.3 AP Transfer
 permissions:
   contents: read
 jobs:
@@ -2005,6 +2005,198 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1
         fi
+    - name: AP Studio, GIF preview, adjustable timers and clock sync
+      working-directory: meteor
+      run: |
+        set -euo pipefail
+        stage="$RUNNER_TEMP/snoopy-stage-28.sh"
+        log="$RUNNER_TEMP/snoopy-stage-28.log"
+        base64 -d <<'SNOOPY_STAGE_28_EOF' | gzip -d > "$stage"
+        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
+        UgknpBoO+ZzK/wKzVd0lezkAAA==
+        SNOOPY_STAGE_28_EOF
+        echo '7f3eb2784a0335f7502c9e62608d522f72956926984ff723cad60fb2630402f6  '"$stage" | sha256sum -c -
+        bash -n "$stage"
+        if bash -e "$stage" 2>&1 | tee "$log"; then
+          echo "Stage 28: OK"
+        else
+          echo "::error title=Snoopy stage 28 failed::AP Studio, GIF preview, adjustable timers and clock sync. See Summary for details."
+          {
+            printf '### Build failed: %s\n\n' 'AP Studio, GIF preview, adjustable timers and clock sync'
+            printf '```text\n'
+            tail -n 70 "$log"
+            printf '\n```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+    - name: AP transfer integrity and WiFi scheduling
+      working-directory: meteor
+      run: |
+        set -euo pipefail
+        stage="$RUNNER_TEMP/snoopy-stage-29.sh"
+        log="$RUNNER_TEMP/snoopy-stage-29.log"
+        base64 -d <<'SNOOPY_STAGE_29_EOF' | gzip -d > "$stage"
+        H4sIAAAAAAAC/6U7bW/bSHrf9SvG3D2TjChZsp0303SgJHbiSzZ2LeVyB69PoKihyJgieSTlWGsbaHEfFofDAbsoiqIoDt29xXWx
+        hx66121RXIyiH7y3/8P9JX2emeGbRDtOG8CONC/P++vMOKYJadBJQEI3pLbperVwmjiBTxpkfV3u7PZ7e50X3a3Nvf7uz+SaHQVj
+        EpqJ47kD4o7DIErILnytic8RrdWG1CaBb1El1kxtoK7VCPxzbRI3rWDiJ4qpLhjtNRKZbkzJT0xvQjejKIgUG7CRJDL92KYRMX3L
+        CSJyYu6vtVutg4XobI2c5CDOZJXBjWgyiXyAHdHQMwEpoNTaaq22u7fT23m089yIZFn+IIzM0dhkZNU+cH3LmwwpWY+ToesnTWej
+        PAYM4FicmIlrEdf3XJ+SCaxcWe4nJPafuPZTM3aUbMjRrMCPE7bmXj+5RUItdj+hMOOrJ28c16OK32ioJ87PjVthva47t4z2nbt3
+        795p35/oZ4IFRz+bQTkIAo+je2GOqcJxWI4Z3SKxBqjIYuwFiZaRsegAVepJDYStLMSnp/E+yM2QRzJ+bONHl31cxo82+7iCHxuy
+        KmiwTS+meo3EdWNVn/ixO/LpkLhGS/ONls45uRVvGHJLXly8Fa8b8n1ZPQF09bq/sVyG4hrurXarnkKBffV6AzaqwCej0D89dTeM
+        5dXTU5yqpCOXMKC3wUYyml7DwOv1e/rrel09QZkQy7gV6wjXKkOp1+OclSNcYQkGLE7/kWEhXTqF1URMm2LaFtOmXG+3+IoScMdQ
+        nPX1VfX0SHAlZN7MZT7OZT7KZc7Fv3owJ3nQqAFcK66qozoNRxcrkmgCC85qYM61D8iTiRkNiTkyXTSK2EHn88FKYjKgIChgxB/S
+        Y+A4ouYw1vmKhuVG1sRNCD0CtwNTAzcfm4ewyXKodRiT2LRpk3uwA/topMTCf2NDuLScu8pzN0k8utUFZ5GvGP/Yz4dpHPZDM0pc
+        xFuek2I/CMJpP/X+piMJ/87xCt8o+GFnd48m0bSTgC3IGgHBXL+mNj/dEwhf+onrwRKxQnheOvucmjE1hIqqlzycxFOFucLMtsVF
+        RaBTlbHreW6sqI0ZxOqG0VKr0aXxrTyZh4qjwB0WZp8G3hDImIXFbGeW25Sa+v0W/Hv5PAcqeHvomf7hVlfBkMKDT0mFLNDBF6M8
+        aoPlwa8oTpTN7m5/t7PX2+5t77zo9362u9l/3Ol1tPJ49+XDbKrf3d3e2upqUhy6th1Lqs5jBYIvu4qItWTgBdbh/u328gEsxRAh
+        Im9g26BP+L2OexsbOIxf6wZ+CmyFbVSRN5IGayNf2oClGCv8jfJyv7wdcCJ9ZQmgyyn4VQMgGluo+ZD0kO2dZ7MeXyQaIq3urvu6
+        C1HNFTj2XYgXrWPbntsIKxTAsNg6XrFh2gAjGlLPnCptpOusHDfAO67wKKbtaPVl6AXmcOeZMDzwaPnaFRrLTJsQZoYzrlFOlZvH
+        IbUSWNTiOzpWMjE9Y7l950575c7ynfYk21jKcGwvFgaG9Mj54VuT+M7l2z8CP5fnn4aSXsFPtLrVNbLgM6Aj11c4qdKSx4bBorTb
+        BeMCCeImNVrdo1ZwBPFO5Yy/PyigZWmJ7PjelJiTJGi4PhiD6YFeiQmMjUOPJhQmaQQOOSQ2pNJ4Gid03CQvKGDmE4Qeu3Hi+iMC
+        tc/QHJujdC0YqUf9xJs2ueYXkMTFxYKXqlVEo/avo7lSAleaCos2sDSYJBQix8mckcT+I8wkoLotrBW4QrtJhBwtYt2YVytU2EU+
+        AvyNxIr2Haxn7AgzGrooQiN2zlwQUl9h8KQIGOELjWiVYVdsDdlm6l3gU6endhN9TAE35GhOTxdgiNJDpaVWlR0stkxsHlkKdUjB
+        bjWQaCLAwS5eHuEYBOA0ouDXLIRMbPVB4fMaTiKRdpOFDBhjccJXZ2qMvOR0NL5Ix60Nw9e5w7dYUZUWkoaRyhbrhStUBwqOVrs0
+        ApU3A1+RlszQXUrz7xIzHkl72utBpN7p9rT9A74ntz31BG0m9KbK7daKJv3k4s+g4yfbW+C/6K1OcPn2y4R8//nl+T/4I50cupfn
+        vxxjfU8GMITefP6P8PXiDz55QwegRE4+MsKxgC0Fvg98gPFAseTvUn/IPr5yt9xmbJkwz91Kgdj3antru9991HnR33v54sX2iyc5
+        faut+5r0ym1suUCOCVT+YnLxTcIo/E+LHF6+/W/Q1OX5564OtF+e/1YMJc7FW4tEl+d/60LQefuVi9xV0vmKgiXyGmAG6/efIT4L
+        AlfI4xeCBRQA0UUkGvv6xxw+8UBsLhRiE3J08YVLRu7F76azSGfzvZ7iXG61NGnnGXftM/b7GiWDPOdUfEUVMgf/rBAmPiBdCunO
+        TKBLYikCYhnEbcKaRZ8mb4LokKAZTmJo67AkZb2iyRIBeROBU1OfDKZgmM2ZuDPclwawRTowpOXmKnny9BOJlXpV4zCWsgbjs6WZ
+        PhfTZkysUnMF49CIc/HVlFtIs6AReQ4SGmsZ+btgp7YIYWt6ef43IsldifEdnNzcQ25C+3tA43SZRtxk3YciV5kfN5GC4UFHSAbX
+        74mh64ctsmamrMf7a+ZBHXv7G+Eox6+0lFHTD03LC2JgSy9EuLTagUSRVzqnp+lEFxq19Rar+Fk0zFJTRMeQR4EQaG6CMYi0OR7Z
+        Uu6jqy1RCLHiZsaz58qwuSIry44i57X0PA5l1dWCUSq9GAulxDxDnVZarmU8Qq7SRBJWT96LQwljWeJgkJuk1h2bLhlenv8r8SAX
+        fDoppAQwAAiAPrH+8g2E6B++vTz/yoLQB2ulOQE9QlXtQtYbmJDqVV1UFyFkfzyJUooKUrWBEdal5sA8lPRZ+ge5urMpVn7FSqgu
+        Li4U1mNnrYTa4H2kcBul8My5+HcgDsL7l0HOGWcWRPEnEjoX/+aPKrLKHPpZlYUqM75Z0oHG2Z0DWKu/B913M7oxe39dzNdCk97l
+        +d+7xPvh28ks5Zl5xkkQYdHPirAZ6wuvsze+EcIO/7BgpFXgLAchK/Buyj8ECYhgyox+vv/s8vw3lki6kIrf/j5B7XwJpcD3n198
+        JbLzIUjDBVVdnv/e4iXOX76ZZbzCujKUeVRpt7oepWHZSMHWYr9LPRBGeaJYYgmXYlSh4DXQyA/fYhrhqsKx3MJAQX8yWeb4jU/G
+        TGeoy1/7znwtsQd1AEVdNdp6dH83okcufWMUCYEoJIY7SXZsoM+74lxdwjAIB8UD2qkhnXws4RnXx9KaVOczZZ7rkvaxxFVeXCOs
+        gs2ySqESANgPLDmTdBErRF6IgcOn/DxLemRaDm1AwkuiwJM0yQ8aDDbzgMJ6XuuYYei5FjspW3odB1ASMzZ4fcWTCuYYjp4sTowM
+        Bk9BTEy9YGI5r+igYAmTJq+HDOPl7vOdzuP+1vbzzX6319nriTT1jkT17kRRlCpTbUFIeNJ1VS+eIRdVfrERny3yD8HA/snl4U0q
+        2xUHMV9M/L+r+vmDAfCA70xwTxd7ibSESmt5Xvdfnv+dn3lANaHpMfukif02Bo6m1Y8TaIi1oijLoUst09NDCkYX3/FSXngmkPFV
+        iB75qS7qfBFuIqwCu8lk6M4Lb9653hnAc26ypUmQmN7DKev4GtnoJKZDMbgO9eidMg8P82ifBRyQ3NuvpxVEcrnM9OWzmUp6I5UM
+        VsGjgsyk9QLyfNEDqZfWwsWe8uILrI0hSoP3ixw1BhPMAx8rnIntQbMsosBZeq5f7XOv9rZ7m1U+t/Os2A2JgMbAWJMIMkuCjrSx
+        t9r/qPNTBqpRCkMnV3goFzLydMRITkh7uQWmMoEqIBMsISnRmeNjm4TGif1/iQR1wSh/vx6zkNrIcUV2L1RkpS59OOFZBWicJ+2k
+        GD7y44nCqFZFaikI1ct062dnN9HX5ovHoui+KjQWImEuicXFIuqNtCxJV+L0TYp4TuL1FHYe7uz1Nt9F5bsDeFFrH7HKpNgxQvpC
+        /eARBQsqkn7jTuRMHA5A81SP9wdrB6KL7+wSdm6vk2Hgy1jCmdCmQ1Ii7nhMh67JDjDNBI/6Eg1PKCNqBb7tjiYRhVKJksiEWAaW
+        wxK+mV3mNqv61W53+3GTH55hg8zC/zgYUoXF/M4uZkNVZ8P8KFNsSYMypA4zjjMID8R3Mb3mTzwvTCI0hzzhpBchnSSh47BQywBs
+        rsmK3pxnkG0/oZFPEynv+Gc4wEqKXzVl9zy3b/OblRx8l110kfjy7X/4JIZwNtLxy3+JSnMeV2WvL5Lm4mJ6MKn4wZtGNt5J1A3j
+        NmLOW/xsy1xOvhGUuQNhYNaEgggqCaYiZgkoZX6CXpguyT+17FRSiPC2uH6qZvUFPz/qoi2iny4U4bGvGWfo0J1d1ux2dqHe8xIH
+        z17kqyHNCuL/APymRO+wO/1rUQixbPrmwKPD9yP7/cHPEi50n9b5GwbkJdSLXDG1yu26wirEUWjPhZolpUpYRNVUBTuFk7r8VYfM
+        /aax1243Vxqd3QYvmwDu7EQKTFbzzWwSw1u2KxvJl4sguEdjmpCQ80rGZnSIj1ESQqFvwDsLaAdcmBd1GUTAX0xonDTnKc5bKbe6
+        fxJuUtV8XbWj/OaFX9SH5ojOX9NLHyoyb0FAEDAGZB8aZjz1LSirN06gj4Hob098iz0CGIn8zTor9QSq79JNB3t6we9yBiSw+VGt
+        6hgfgUKb7njiKc7PB1r6pEXd2ID8ml5GQA0qurT2HbUZQv5FQ1buaeIpSEYDNl1P8DIkiMZQw/DtPuhgN4LkBTlTiWgceEcUWrDX
+        YN/IBhJ6bOCin370/GmShHtcHSCrY16LyuyEUZMLx4IyTibumAaTxGB33/CdT4GkwigYAaLYoAAfr3ZFhMeuZJKg66ixOVVknieS
+        QpG6RuQ6k0iEp5W4ESDS4a12q7VEeSmu1uUfIddInc8qZ6YNQHMsSokFwwC3Q/6RR4W/jDoGq4pDkD/t0ePk9FSRsekEdOkuVc27
+        enDxEyEp5cfdnRcg8wikV4ahqmfQ1VqOQmdQyT12ZoenIOe/BvagtMDW5bfufDcjAxDOCTvuZ6yUYc1XLSL9HTpuSXQAigFKtTIP
+        6q8mF1+mVycj1/Qrt5uDIKra/P1n0MPA3q+nFdtYs8+MDi81zmrXO0526ZGfcr/L1VR9UFobm0e0sFKqOtS+HiQ+DYBYCe0ztMs+
+        657FPacwVnGBqOMqXvMUAQ7dmKUAPsOcnXpp1YnmUyM4CH46oolRR5Kh8YWN+GqIaunlolFCqbGgYITYrIoTO918Y2KsDMAh5Yr7
+        RVk7AYkz3PyRAkNrM3/eAoU8NhMTPNlummGISpKxMZc1nH7oBQNln6E80E6SaUjX5OJZTQAEJg2oBKk5ls9UTYYI15DrnKW6DB/L
+        Ia8uY20MrnmFb//PX/+zrAoCwY8mXmJw5rKoxR8TsKkmigscmWM7PRWjXCoL+e1sNsNogAl+BSZUmDhR8IYIC97s7q4siy74+OJL
+        K30MMdfCMSoFE+KkEOJEirEu805TFxehRVA7zzcfczY5Z6yyj8Y4rHBO0pmI2kC4o2TSyo4kC+1jwnp1dnRcPPM/uviCjKDSdTkh
+        0MD8gaNuMsrzqISgaRMEFkN+U89s1zc9b4qmjwajoplebV6gFGZcObgz5grcxCt9oexAENhm2qM8swIJQzxaZnkbdG8YBip8cTEf
+        3UpVzfqpmeHUOaVrQCk3hHV6OrtwI3vOoEsz5Zkkz57fZccmxYO8pgyUyZWnK0fp/iZ5BDt+VdrHwvPXxGL7fHbxY+GJepha2Jil
+        A3b0AVZw8TswFMf0nfxMGzBXlH7PijgyCh6QnmMCTmbBF1/wa9JfgUV/Z4pF/CgIlmpp7mKT7OId88fFvwBuvOQnFh6kN6FKqEDF
+        oDwgjy6+Y/z9UgBhrFiYHef5SS7+LMjxnZvivrLkFTUrYRVrVu+WRivq2LxEdG3S7+NpZr9vGHK/PzZdv9+XebkIaY+9GtVsn7g+
+        2VfkcWA5bt8LLNNrOrLGX4GqWjqBxSaO4//qwVp2JhQa7O5NjiNLVpcQpB7yI6t+AuWGYvtKyB658K/UtwJsSgx5ktiNe5CItbkh
+        BjuDujT3QhSct4Agfe5dAadWfsReet/+6Onmo2f57I+71zxxj3Mel0rSUK/jrMY3LSXjUPDQyHh4HZeZiJsxpDCIZuuxFblhsiFr
+        bXW/fZANLxXHWwcVzM4xVPODISWNBnvhS64gQyxCiTztdJ8yOfB6344NbHHcCAzSBnK1o3E+cDSGATOOKVRd2SD/jtGcQ4gNO2YC
+        wqu/LpYwVwpDQzbu4dajcTOa+Ns+VKMx3tUI6UB+h0DGa6kdW5lvYICequk0S8tYKNc4hU0g2PSUdOdLfPPViSJz2kQLUPbbrVWt
+        3WrDzz3+024fgJ3Kq/Z9e9kyB/JNIZ3wlLJ2r95uLd+5BW31mab0NRcqOfdHy7fbCNQ27y3TlXvYEtWEBmo940NlfIgHVaQxVGtW
+        SCr9gEgf9pakGmQ6ssE+J9iPWmEooTozS+htQh9Uu+7FdeGPICzOWPnvIrCJK44cQUkRRBs1/EsEjCrsgQV+icWNU+H5Pr5kx5cK
+        HK6S37ZIWJi1Gvfabev+0LotXiPgPQv7Y4ZF9icOhtFaZH/cYBSvqtQr4S2vNFItXQVweSWF2DpO1yLA4hNU14eC1x3uHxgnEqTE
+        Ef647JfNfzfEf8urM/jYaNVYu3E8/aT0vSX+4SB7pyAmWq1Ge3ll9fadu/dK69PBuYHm/Mi4YmgknYmH0qXXtmuCWSi8kuHaGtc2
+        SCOcKljIczEvFP8YJZzmR7GZeNnhcumPYYiJ8pMhZ8hQu8ue+Anksxn1Md8pvq40NfFW0lTVWTUVHmRetXk5I7v4fNKsL2src+AY
+        z9ye1wXdG2Sg5B6r6nOvtAfiQaler7vqYN89MJg3A7SraBo0h6yj0dKtav6wlEX40kXs1QjdugF0rRZemaZTDXcdZx7k39fwu86h
+        F+5p8HtGT93FF6VnQlrgEmy64F7MS9IQheODfQR78HOjrV+rwnmOFwxHxVeppbhUG9XrBLq1oWHV6+27pGHHJj6f/oQaE4jlUPvT
+        IWmMSGMbA5w0E+UaQTYg1fJP0Zg0IpttqP0vpWD1ouU2AAA=
+        SNOOPY_STAGE_29_EOF
+        echo '3d9832cfa5213b4fda8381c3bcc95ab5c4e6617d7dc7f9abe93fc01047547156  '"$stage" | sha256sum -c -
+        bash -n "$stage"
+        if bash -e "$stage" 2>&1 | tee "$log"; then
+          echo "Stage 29: OK"
+        else
+          echo "::error title=Snoopy stage 29 failed::AP transfer integrity and WiFi scheduling. See Summary for details."
+          {
+            printf '### Build failed: %s\n\n' 'AP transfer integrity and WiFi scheduling'
+            printf '```text\n'
+            tail -n 70 "$log"
+            printf '\n```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
     - name: Configure 4MB single-app flash layout
       working-directory: meteor
       run: |
@@ -2079,42 +2271,23 @@ jobs:
         set -euo pipefail
         stage="$RUNNER_TEMP/snoopy-stage-23.sh"
         log="$RUNNER_TEMP/snoopy-stage-23.log"
-        cat > "$stage" <<'SNOOPY_STAGE_23_EOF'
-        set -euo pipefail
-        B=.pio/build/esp32-c3-devkitm-1
-        mkdir -p output
-        python - <<'CHECK_PARTITIONS'
-        import struct
-        from pathlib import Path
-        b=Path('.pio/build/esp32-c3-devkitm-1')
-        table=(b/'partitions.bin').read_bytes()
-        entries={}
-        for pos in range(0,len(table)-31,32):
-          magic,typ,sub,offset,size,label,flags=struct.unpack_from('<HBBII16sI',table,pos)
-          if magic!=0x50AA: break
-          entries[label.split(b'\0')[0].decode()]=(typ,sub,offset,size)
-        assert entries['factory']==(0,0,0x10000,0x280000),entries
-        assert entries['nvs']==(1,2,0x9000,0x5000),entries
-        assert entries['spiffs']==(1,0x82,0x290000,0x160000),entries
-        assert (b/'firmware.bin').stat().st_size<=0x280000,'Application does not fit'
-        print('Verified generated partition table and application size:',entries)
-        CHECK_PARTITIONS
-        python -m esptool --chip esp32c3 merge_bin --flash_size 4MB -o output/Snoopy-R11.2-lan-connect-full.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x10000 "$B/firmware.bin"
-        cp "$B/firmware.bin" output/Snoopy-R11.2-lan-connect-app-0x10000.bin
-        cp "$B/partitions.bin" output/Snoopy-R11.2-partitions-0x8000.bin
-        cp snoopy_partitions.csv output/
-        printf '%s\n' 'FULL: flash full.bin at 0x0; may overwrite NVS/settings. Back up first.' 'MIGRATION: only from standard default.csv layout; flash BOTH partitions-0x8000.bin and app-0x10000.bin at their indicated offsets, no erase-all. Back up first.' 'No OTA slot; subsequent updates use USB.' > output/FLASH-README.txt > output/FLASH-README.txt
-        cp LICENSE output/
-        cp qbit-attribution/* output/
-        cp src/qbit_adapter.h output/
-        cp -r src/qbit_games output/
-        git rev-parse HEAD > output/UPSTREAM-COMMIT.txt
-        sha256sum output/*.bin > output/SHA256SUMS.txt
-
-        cp src/MeteorVirtualPetESP.ino src/mochi_*.h src/snoopy_*.h platformio.ini output/
-        python -m esptool --chip esp32c3 image_info "$B/firmware.bin"
+        base64 -d <<'SNOOPY_STAGE_23_EOF' | gzip -d > "$stage"
+        H4sIAAAAAAAC/4VUbW/bNhD+rl9xCzZICkTJL0vQpvEAO3Vno3ESRE6+tIFBSZRNRBJZknLiFfvvO8qW4zVBa3+QxLt77rm756iZ
+        AcJqAZJLllNeOKNBKLmIkpoXWcS07PdI2icZWz9yU5KuUz5mXAGRIGoja+PIjVmJCgicn7sXk/HF58XN8HY+nU+vr2LX4aUUyoA2
+        qk6NkytRgqRmVfAEdqYb/HSSgX147k9Tu75jaFKwgZdErqTKcMNFpcOEV64fKkazRbIxTHu+wyqjONOD7/86uVAghQZegaLVknmd
+        oGCV1yD5pN8N+j3/zAEo6ZKngdnIQNdJIPJcMxNo/g8LCpqwIsgLutSDbSFhXUmaPi5sPZ57PhmNptPuqZ66QQMbYD4fIXm+Rf1t
+        0Hk+6QyHZ5Agy0e07Ph9aaBDLQtuvMT92nH9L52HMGOpyJjnPwy8N/j4DtWaYedaEDenqRFq4z4MBlgd/p+7Hfzhs/fOvvjBzvVV
+        ZLXWTVQ36KH3+23QyU9DtOTIZRfVeX5nA3vvd/m6p2/mswPLuSqfqGK7cWlDjWcfC1vT+aDlGrhDie1IqZ0tZIJpqISBnBvXkYpX
+        xnPvmeI5ZxksWcUUNfi2VwM0AwBaZUAPcGyOM7el5Ts/CnWv4hJQd0aIAghJV1xCI8O0DyVTS7ZA7mhAKehVwxv+nI2AiN0uRHEl
+        hNyQ22437BMqiUHF6ZwpktdFYQuHznMHjn4fRYkQphA0Y8oeH+G5rb4x/V/Z1sS2psn1bByFsqAGNV3iolgN0iXTUa5oyZ6EeiRU
+        ZTWvsGtSMa153u9Fthp9gNrkXmB3Oi1+o5Ym9+GQjpxUvj78ZakITHaQNqAF+bGq1zA98uJDtv1oAXTjtTjASPW6hdjKIgf3D/21
+        csH9dHd5eQbNjGDfd2ps6z/gPm5ArJl6UtwwuLqPI1wrw6ulDmGE7YRaotaUNiEizaZ/3w6tPs5AVMUGmusLhVtl2GbI8L6sC9NQ
+        KegG2XzYZR1dzyfwZjGtMA87ZLmZFcNLlVeZFSzqebvuOkDtA0pcM0KxkNcMrwRcz4egC4HJ8Z7Q7FuNIkefDHE01JrBXTxC17/a
+        dn26HMYTcjsefpyNQ/NsbH8vpxfjq3i87ygefUu4IdTgviS1rSI6PrRqlUbWY0EzKg2KeHVoJerFYYnK1HvjkhtQbG0njcwmSOKF
+        2N1NPEdaM3JxPZtN5w03vaK9k1Ndl63TcdOxfUw8GaI9vpvFjXtLbcYME+qeK1PT4oaZcXwT4lY0tlLgXi+OkbH92inLfr4sFvry
+        F3X96mbgeMezBa9y8cYKOf8BsWJNhGEHAAA=
         SNOOPY_STAGE_23_EOF
-        echo '1c3f472be0786a0ec076e9ca5fe969e5fe4c14f8ede75cee3f221a6611bdcc9a  '"$stage" | sha256sum -c -
+        echo '6af09006aba81fe4651d23f875106425f83a841f8a9e6c99e550f55c8cb9194a  '"$stage" | sha256sum -c -
         bash -n "$stage"
         if bash -e "$stage" 2>&1 | tee "$log"; then
           echo "Stage 23: OK"
@@ -2123,17 +2296,16 @@ jobs:
           {
             printf '### Build failed: %s\n\n' 'Merge and package'
             printf '```text\n'
-            grep -m 50 -Ei 'fatal error:|error:|Error:|Traceback|Assertion|failed|AddressSanitizer' "$log" || true
-            tail -n 60 "$log"
+            tail -n 70 "$log"
             printf '\n```\n'
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1
         fi
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-LAN-Connect-Full
+        name: Snoopy-R11.3-AP-Transfer-Full
         path: |
-          meteor/output/Snoopy-R11.2-lan-connect-full.bin
+          meteor/output/Snoopy-R11.3-ap-transfer-full.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
@@ -2141,9 +2313,9 @@ jobs:
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-LAN-Connect-Update
+        name: Snoopy-R11.3-AP-Transfer-Update
         path: |
-          meteor/output/Snoopy-R11.2-lan-connect-app-0x10000.bin
+          meteor/output/Snoopy-R11.3-ap-transfer-app-0x10000.bin
           meteor/output/Snoopy-R11.2-partitions-0x8000.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
@@ -2153,7 +2325,7 @@ jobs:
     - name: Upload corresponding source and notices
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-LAN-Connect-Source
+        name: Snoopy-R11.3-AP-Transfer-Source
         path: |
           meteor/src/
           meteor/platformio.ini
@@ -2165,7 +2337,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.2-LAN-Connect-diagnostics
+        name: Snoopy-R11.3-AP-Transfer-diagnostics
         path: |
           meteor/build.log
           meteor/src/
