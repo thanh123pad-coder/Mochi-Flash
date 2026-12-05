@@ -1,4 +1,4 @@
-name: Snoopy R11.5 Travel Sound
+name: Snoopy R11.6 WiFi Weather Pet Reset
 permissions:
   contents: read
 jobs:
@@ -2447,6 +2447,74 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1
         fi
+    - name: R11.6 WiFi reconnect, weather HTTPS and Pet reset
+      working-directory: meteor
+      run: |
+        set -euo pipefail
+        stage="$RUNNER_TEMP/snoopy-stage-32.sh"
+        log="$RUNNER_TEMP/snoopy-stage-32.log"
+        base64 -d <<'SNOOPY_STAGE_32_EOF' | gzip -d > "$stage"
+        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
+        SNOOPY_STAGE_32_EOF
+        echo '8d5f26e5747a93250e1bd26e33bd4732652c45fedc630d96e52d711bffaec863  '"$stage" | sha256sum -c -
+        bash -n "$stage"
+        if bash -e "$stage" 2>&1 | tee "$log"; then
+          echo "Stage 32: OK"
+        else
+          echo "::error title=Snoopy stage 32 failed::R11.6 WiFi, weather and Pet reset. See Summary for details."
+          {
+            printf '### Build failed: R11.6 WiFi, weather and Pet reset\n\n'
+            printf '\x60\x60\x60text\n'
+            tail -n 80 "$log"
+            printf '\n\x60\x60\x60\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
     - name: Configure 4MB single-app flash layout
       working-directory: meteor
       run: |
@@ -2522,22 +2590,22 @@ jobs:
         stage="$RUNNER_TEMP/snoopy-stage-23.sh"
         log="$RUNNER_TEMP/snoopy-stage-23.log"
         base64 -d <<'SNOOPY_STAGE_23_EOF' | gzip -d > "$stage"
-        H4sIAAAAAAAC/4VUbW/bNhD+rl9xCzZICkTJL0vQpvEAO3Vno3ESRE6+tIFBSZRNRBJZknLiFfvvO8qW4zVBa3+QxLt77rm756iZ
-        AcJqAZJLllNeOKNBKLmIkpoXWcS07PdI2icZWz9yU5KuUz5mXAGRIGoja+PIjVmJCgicn7sXk/HF58XN8HY+nU+vr2LX4aUUyoA2
-        qk6NkytRgqRmVfAEdqYb/HSSgX147k9Tu75jaFKwgZdErqTKcMNFpcOEV64fKkazRbIxTHu+wyqjONOD7/86uVAghQZegaLVknmd
-        oGCV1yD5pN8N+j3/zAEo6ZKngdnIQNdJIPJcMxNo/g8LCpqwIsgLutSDbSFhXUmaPi5sPZ57PhmNptPuqZ66QQMbYD4fIXm+Rf1t
-        0Hk+6QyHZ5Agy0e07Ph9aaBDLQtuvMT92nH9L52HMGOpyJjnPwy8N/j4DtWaYedaEDenqRFq4z4MBlgd/p+7Hfzhs/fOvvjBzvVV
-        ZLXWTVQ36KH3+23QyU9DtOTIZRfVeX5nA3vvd/m6p2/mswPLuSqfqGK7cWlDjWcfC1vT+aDlGrhDie1IqZ0tZIJpqISBnBvXkYpX
-        xnPvmeI5ZxksWcUUNfi2VwM0AwBaZUAPcGyOM7el5Ts/CnWv4hJQd0aIAghJV1xCI8O0DyVTS7ZA7mhAKehVwxv+nI2AiN0uRHEl
-        hNyQ2243PCFG0TUriBZ1lZG8LgpbOXSeO3D0+yhKhDCFoBlT9vgIz235jen/0rYmtjVNrmfjKJQFNSjqEjfFipAumY5yRUv2JNQj
-        oSqreYVtk4ppzfN+L7Ll6APUJvcC29Np8Ru5NLkPp3TkpPL14a9rRWSyw7QRLcqPZb3G6ZEXH7JtSAugG6/FAUaq1y3EVhg5uH/o
-        r5UL7qe7y8szaKYE+8ZTY3v/ATdyA2LN1JPihsHVfRzhYhleLXUII+wn1BLVprQJEWk2/ft2aBVyBqIqNtBcYCjdKsM+Q4Y3Zl2Y
-        hkpBN8jmwy7r6Ho+gTeLaaV52CHLzawYXqu8yqxkUdHbhdcBqh9Q5JoRioW8Zngl4Ho+BF0ITI43hWbfapQ5+mSIo6HWDO7iEbr+
-        1bbr0+UwnpDb8fDjbByaZ2P7ezm9GF/F431H8ehbwg2hBjcmqW0V0fGhVas0sh4LmlFpUMWrQytRLw5LlKbeG5fcgGJrO2lkNkES
-        L8TubuI50pqRi+vZbDpvuOkV7Z2c6rpsnY6bju1j4skQ7fHdLG7cW2ozZphQ91yZmhY3zIzjmxDXorGVAjd7cYyM7ddOWfbzZbPQ
-        l7+o61d3A8dbni14lYs3dsj5D3Jpbs9jBwAA
+        H4sIAAAAAAAC/5VUbW/bNhD+rl9xCzZICkT5bQnaNB5gp+5sLE6C2MmXtjAo6WQTkUSWpJJ4w/77jvJLvCboMPuDJN7dc8/dPUeD
+        FhjWEpRQmHNReMN+rIRsJbUoshYa1euytMcyfHwQtmQdr3zIhAamQNZW1dZTa7uSFTA4P/cvxqOLPxY3g9v5ZD65vpr5niiV1BaM
+        1XVqvVzLEhS3q0IksDXd0KeX9N0j8H+Y2g89y5MC+0HS8hXXVlghKxMnovLDWCPPFsnaoglCDyurBZr+X397udSgpAFRgebVEoN2
+        VGAVNEgh63WiXjc88wBKvhRpZNcqMnUSyTw3aCMj/sSo4AkWUV7wpelvConrSvH0YeHqCfzz8XA4mXROzcSPGtiI8oUEKfIN6k/9
+        9vNJezA4g4RYPpBly+9zAx0bVQgbJP6Xth9+bn+NM0xlhkH4tR+8wSf0uDFInduB+DlPrdRr/2u/T9XR/7nTph89u+/cSxhtXV9F
+        Vo+miepEXfJ+vwk6+WGIUYK4bKPaz+9cYPf9Nl/n9M18bmC50OUT17gdl7HcBu6xcDWd93dcI3+gqB0pd7OFTKKBSlrIhfU9pUVl
+        A/8etcgFZrDECjW39LZXAzQDAF5lwA9wXI4zf0cr9L4X6l7FJZDurJQFMJauhIJGhmkPStRLXBB3MpAUzKrhDb9Oh8Dkdhdas0pK
+        tWa3nU58yp6IJHtC0jVqptAyjTRCltdF4XoA7ec2HP08bCVS2kLyDLU7PqJz14jG9G+ROxNuTOPr6agVq4JbkndJO+PkyJdoWrnm
+        JT5J/cC4zmpRUQMVJTYi73VbrjBzgNrkXlCj2jv8RjhN7sN5HXmpen34f6qmHGyL7mJ3eN8X+Bqxy1582KY1OwDTeC0OMFLzuIPY
+        iCUH/xfzpfLB/3R3eXkGzeRgPwJu3RQ+0JauQT6iftLCIlzdz1rE2YpqaWIYUmehVqRAbWxMSNPJ77cDp5ozkFWxhuZSIzlXGXUc
+        MrpF68I2VAq+JjYftlmH1/MxvFnMTq6HHXLcqId01YoqczImlW8uARPRRgAJ3yDjVMhrhlcSrucDMIWk5HR7GPxWk/TJJyMcA7VB
+        uJsNyfW3Xbs+XQ5mY3Y7GnycjmL7bF1/LycXo6vZaN9ROvqWCJqlpS1KaldF6/jQanTach4LnnFlSc+rQyvTLw5LEqnZG5fCgsZH
+        N2liNiYSL8TubmZzojVlF9fT6WTecDMr3j05NXW5czpuOraPmY0HZJ/dTWeN+47aFC1KfS+0rXlxg3Y0u4lpQRpbKWnbF8fE2H1t
+        leU+X3aMfMWLuv7rvhB08+NCVLl8Y5u8fwAt4KrqdwcAAA==
         SNOOPY_STAGE_23_EOF
-        echo '4c194ce7d6df51e7845941d6fdf659ccd28657a548fc40bd473b879f5607e79f  '"$stage" | sha256sum -c -
+        echo '0303be6252c8a2d4307f9599ca1ae17c52165bcdc1488819bf04d18c94974790  '"$stage" | sha256sum -c -
         bash -n "$stage"
         if bash -e "$stage" 2>&1 | tee "$log"; then
           echo "Stage 23: OK"
@@ -2553,9 +2621,9 @@ jobs:
         fi
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.5-Travel-Sound-Full
+        name: Snoopy-R11.6-WiFi-Weather-Pet-Reset-Full
         path: |
-          meteor/output/Snoopy-R11.5-travel-sound-full.bin
+          meteor/output/Snoopy-R11.6-wifi-weather-pet-reset-full.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
           meteor/output/*NOTICE*
@@ -2563,9 +2631,9 @@ jobs:
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.5-Travel-Sound-Update
+        name: Snoopy-R11.6-WiFi-Weather-Pet-Reset-Update
         path: |
-          meteor/output/Snoopy-R11.5-travel-sound-app-0x10000.bin
+          meteor/output/Snoopy-R11.6-wifi-weather-pet-reset-app-0x10000.bin
           meteor/output/Snoopy-R11.2-partitions-0x8000.bin
           meteor/output/FLASH-README.txt
           meteor/output/*LICENSE*
@@ -2575,7 +2643,7 @@ jobs:
     - name: Upload corresponding source and notices
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.5-Travel-Sound-Source
+        name: Snoopy-R11.6-WiFi-Weather-Pet-Reset-Source
         path: |
           meteor/src/
           meteor/platformio.ini
@@ -2587,7 +2655,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: Snoopy-R11.5-Travel-Sound-diagnostics
+        name: Snoopy-R11.6-WiFi-Weather-Pet-Reset-diagnostics
         path: |
           meteor/build.log
           meteor/src/
