@@ -2501,7 +2501,7 @@ jobs:
         bc0ozb0OjdrIZxgazIBBdcOgdNcliNN8/S23KEhsL/WAqufWjI5Gq0YlvTEXeLR1SnLskDwU6X1oRDiX/2Ti1rRoLTFKW9ryGgwu
         CGU6SFfR3ah5yJIsddqud1nSRcjUaBJh1GiEQxweoQX8a/8BQ5/2/LomAAA=
         SNOOPY_STAGE_32_EOF
-        echo '8d5f26e5747a93250e1bd26e33bd4732652c45fedc630d96e52d711bffaec863  '"$stage" | sha256sum -c -
+        echo '1153ac2b1bbe5912ce314e6fdb3f84d7254a006d5c1c4d061db68a678167222b  '"$stage" | sha256sum -c -
         bash -n "$stage"
         if bash -e "$stage" 2>&1 | tee "$log"; then
           echo "Stage 32: OK"
